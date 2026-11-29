@@ -858,8 +858,16 @@ final class TerminalDictationButton: NSView {
     /// bring the button with it, and one that exits should take it away.
     var agentRunning: (() -> Bool)?
 
-    /// The words the agent shows while it has the microphone.
-    static let listeningMarks = ["listening", "transcribing"]
+    /// What Claude Code writes beside its input box while it holds the microphone: "rec", a
+    /// dot, and "tap to send". "rec" alone is no mark — it sits inside "record", "recent" and
+    /// "direct", and omux's own status line says "recording" often enough.
+    static let listeningMarks = ["tap to send"]
+
+    /// How many rows at the foot of the screen carry the mark. The indicator belongs to the
+    /// input box, and the conversation above it is ordinary text that may name the mark: this
+    /// session showed "rec ● tap to send" in a sentence about the microphone, and a
+    /// whole-screen scan took that for a recording.
+    static let markRows = 4
 
     /// Whether any of these words is on one of these rows, ignoring ASCII case. Stops at the
     /// first hit: the mark the agent writes is one word on one row, and the whole screen is
@@ -925,8 +933,9 @@ final class TerminalDictationButton: NSView {
         } else if let term {
             // `visibleLines()` builds a styled snapshot of every cell on screen, with
             // selection, links and attributes, and trims each row by reversing it twice.
-            // Searching for a word needs the text alone.
-            now = Self.shows(Self.listeningMarks, in: term.visibleRowsText(0..<Self.scanRows))
+            // Searching for a word needs the text alone, and only where the mark is drawn.
+            let rows = term.terminalStateSnapshot().dimensions.rows
+            now = Self.shows(Self.listeningMarks, in: term.visibleRowsText(Self.markRange(rows: rows)))
         } else {
             now = false
         }
@@ -935,9 +944,12 @@ final class TerminalDictationButton: NSView {
         needsDisplay = true
     }
 
-    /// How far down the screen the mark is looked for. `visibleRowsText` clamps the range to
-    /// the screen, so this only has to be past any terminal's height.
-    private static let scanRows = 4096
+    /// The rows at the foot of a screen `rows` tall, clamped to it: a terminal shorter than
+    /// `markRows` is read whole.
+    static func markRange(rows: Int) -> Range<Int> {
+        guard rows > 0 else { return 0..<0 }
+        return max(0, rows - markRows)..<rows
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

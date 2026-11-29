@@ -255,13 +255,13 @@ final class TerminalDictationButtonTests: XCTestCase {
         button.readState()
         XCTAssertFalse(button.listening)
 
-        screen = "› \n  listening… · tap to send"
+        screen = "›                              rec ● tap to send"
         button.readState()
         XCTAssertTrue(button.listening, "the agent says it is recording")
 
-        screen = "› \n  Transcribing…"
+        screen = "›                              REC ● Tap To Send"
         button.readState()
-        XCTAssertTrue(button.listening, "still busy with what was said")
+        XCTAssertTrue(button.listening, "whatever case it writes it in")
 
         // Sent with the return key: no second tap, and the session goes back to its prompt.
         screen = "› merhaba\n  auto mode on"
@@ -269,23 +269,42 @@ final class TerminalDictationButtonTests: XCTestCase {
         XCTAssertFalse(button.listening, "the icon has to stop claiming to listen")
     }
 
-    /// The scan reads the screen's rows as text, without case, and stops at the first hit:
-    /// building a styled snapshot of every cell cost the main thread 0.9% of its time, three
-    /// times a second, to look for one word.
+    /// The scan reads the rows as text, without case, and stops at the first hit: building a
+    /// styled snapshot of every cell cost the main thread 129 samples of a 15-second profile,
+    /// three times a second, to look for one phrase.
     func testTheMarkIsFoundOnAnyRowWhateverItsCase() {
         let marks = TerminalDictationButton.listeningMarks
-        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["› ", "  Listening… · tap to send"]))
-        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["TRANSCRIBING"]))
+        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["› ", "  rec ● tap to send"]))
+        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["REC ● TAP TO SEND"]))
         XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["› merhaba", "  auto mode on"]))
         XCTAssertFalse(TerminalDictationButton.shows(marks, in: []))
-        // A word broken over two rows is no mark: the agent writes it on one line.
-        XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["liste", "ning"]))
+        // A phrase broken over two rows is no mark: the agent writes it on one line.
+        XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["tap to", "send"]))
         // The scan folds ASCII letters by their bytes: nothing else may land on a mark.
-        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["LISTENING"]))
-        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["··· ÇALIŞIYOR ··· listening"]))
-        XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["LISTENINH", "kistening", "listenin"]))
+        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["··· ÇALIŞIYOR ··· tap to send"]))
+        XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["tap to sens", "tap to sen"]))
         XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["çşğüöı ÇŞĞÜÖI ——— ✓"]))
-        XCTAssertFalse(TerminalDictationButton.shows(["listening"], in: ["LISTEN"]))
+        XCTAssertFalse(TerminalDictationButton.shows(["tap to send"], in: ["tap to"]))
+    }
+
+    /// The mark is read where Claude Code draws it, at the foot of the screen. The conversation
+    /// above the input box is ordinary text and may name the mark: this session put
+    /// "rec ● tap to send" in a sentence about the microphone, and a whole-screen scan took
+    /// that for a recording.
+    func testOnlyTheRowsAtTheFootOfTheScreenAreRead() {
+        XCTAssertEqual(TerminalDictationButton.markRange(rows: 50), 46..<50)
+        XCTAssertEqual(TerminalDictationButton.markRange(rows: 4), 0..<4)
+        XCTAssertEqual(TerminalDictationButton.markRange(rows: 2), 0..<2, "a short terminal is read whole")
+        XCTAssertEqual(TerminalDictationButton.markRange(rows: 0), 0..<0)
+    }
+
+    /// "rec" is not the mark: it sits inside words omux and the agent write all the time.
+    func testAWordThatMerelyContainsRecIsNotTheMark() {
+        let marks = TerminalDictationButton.listeningMarks
+        for line in ["claude · working · recording the session", "git direct recent recursive"] {
+            XCTAssertFalse(TerminalDictationButton.shows(marks, in: [line]), line)
+        }
+        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["❯                         rec ● tap to send"]))
     }
 
     @MainActor
