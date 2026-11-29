@@ -806,14 +806,10 @@ final class TerminalDictationButton: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let face = bounds.insetBy(dx: 1, dy: 1)
-        if listening {
-            NSColor.systemRed.withAlphaComponent(0.22).setFill()
-        } else {
-            NSColor.labelColor.withAlphaComponent(hovering ? 0.16 : 0.08).setFill()
-        }
+        NSColor.labelColor.withAlphaComponent(hovering ? 0.16 : 0.08).setFill()
         NSBezierPath(roundedRect: face, xRadius: Self.corner, yRadius: Self.corner).fill()
         let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
-        guard let mic = NSImage(systemSymbolName: listening ? "waveform" : "mic", accessibilityDescription: "Dictate")?
+        guard let mic = NSImage(systemSymbolName: "mic", accessibilityDescription: "Dictate")?
             .withSymbolConfiguration(config) else { return }
         let strength: CGFloat = hovering ? 0.9 : 0.55
         let tint = NSImage(size: mic.size, flipped: false) { rect in
@@ -845,110 +841,22 @@ final class TerminalDictationButton: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.readState() }
     }
 
-    /// Whether the agent is listening now. Not the button's own count of taps — a message
-    /// sent with the return key, or the agent deciding it has heard enough, would leave that
-    /// count believing a recording is still running. The agent writes "listening…" on its own
-    /// screen while it records, so the button reads the truth there.
-    private(set) var listening = false
-
-    /// What the bottom of the session says. Replaced in tests.
-    var screenText: (() -> String)?
     /// Whether an agent with a voice mode is running in this session right now. Asked on
     /// every look, not once when the pane was built: an agent started a minute later should
     /// bring the button with it, and one that exits should take it away.
     var agentRunning: (() -> Bool)?
 
-    /// What Claude Code writes beside its input box while it holds the microphone: "rec", a
-    /// dot, and "tap to send". "rec" alone is no mark — it sits inside "record", "recent" and
-    /// "direct", and omux's own status line says "recording" often enough.
-    static let listeningMarks = ["tap to send"]
-
-    /// How many rows at the foot of the screen carry the mark. The indicator belongs to the
-    /// input box, and the conversation above it is ordinary text that may name the mark: this
-    /// session showed "rec ● tap to send" in a sentence about the microphone, and a
-    /// whole-screen scan took that for a recording.
-    static let markRows = 4
-
-    /// Whether any of these words is on one of these rows, ignoring ASCII case. Stops at the
-    /// first hit: the mark the agent writes is one word on one row, and the whole screen is
-    /// scanned several times a second.
+    /// Shows or hides the button: the microphone belongs to a running agent.
     ///
-    /// The bytes answer, because the words are ASCII. Foundation's
-    /// `range(of:options: .caseInsensitive)` case-folds every character through the Unicode
-    /// tables, which took 93 samples of a 15-second profile — more than the styled snapshot
-    /// this scan was written to avoid. A mark written in another alphabet is not matched; the
-    /// agent writes "listening…" and "transcribing…" in English.
-    static func shows(_ words: [String], in rows: [String]) -> Bool {
-        let needles = words.map { Array($0.utf8) }
-        for row in rows {
-            let hit = row.utf8.withContiguousStorageIfAvailable { bytes in
-                needles.contains { Self.containsFolded($0, in: bytes) }
-            }
-            if let hit {
-                if hit { return true }
-            } else if needles.contains(where: { Self.containsFolded($0, in: Array(row.utf8)) }) {
-                return true
-            }
-        }
-        return false
-    }
-
-    /// `needle` inside `hay`, ASCII letters matching whatever their case.
-    ///
-    /// `| 0x20` turns an upper-case ASCII letter into its lower-case one. Nothing else lands in
-    /// a–z that way: the bytes that do are exactly A–Z and a–z, and UTF-8's own bytes are all
-    /// 0x80 or above, which stay there. So a needle of lower-case letters cannot match anything
-    /// but those letters.
-    private static func containsFolded<H: RandomAccessCollection>(_ needle: [UInt8], in hay: H) -> Bool
-    where H.Element == UInt8, H.Index == Int {
-        guard !needle.isEmpty, hay.count >= needle.count else { return false }
-        let first = needle[0] | 0x20
-        var start = hay.startIndex
-        let last = hay.endIndex - needle.count
-        while start <= last {
-            if hay[start] | 0x20 == first {
-                var k = 1
-                while k < needle.count, hay[start + k] | 0x20 == needle[k] | 0x20 { k += 1 }
-                if k == needle.count { return true }
-            }
-            start += 1
-        }
-        return false
-    }
-
-    /// Reads the session's own screen and matches the button to it.
+    /// It used to read the session's screen as well, to draw a waveform while the agent held
+    /// the microphone. The words it looked for were never the ones Claude Code writes, and
+    /// looking for the right ones meant copying the foot of the screen three times a second
+    /// for a picture nobody asked for. The press is what matters, and it never went through here.
     func readState() {
         let running = agentRunning?() ?? true
-        if isHidden != !running {
-            isHidden = !running
-            needsDisplay = true
-        }
-        guard running else { return }
-        // A window nobody can see says nothing worth a screenful of work; the next look is
-        // 0.3 seconds away, and moving back into a window reads the state again.
-        if let window, !window.occlusionState.contains(.visible) { return }
-        let now: Bool
-        if let text = screenText?() {
-            now = Self.shows(Self.listeningMarks, in: [text])
-        } else if let term {
-            // `visibleLines()` builds a styled snapshot of every cell on screen, with
-            // selection, links and attributes, and trims each row by reversing it twice.
-            // Searching for a word needs the text alone, and only where the mark is drawn.
-            let rows = term.terminalStateSnapshot().dimensions.rows
-            now = Self.shows(Self.listeningMarks, in: term.visibleRowsText(Self.markRange(rows: rows)))
-        } else {
-            now = false
-        }
-        guard now != listening else { return }
-        listening = now
+        guard isHidden == running else { return }
+        isHidden = !running
         needsDisplay = true
-    }
-
-    /// The rows at the foot of a screen `rows` tall, clamped to it: a terminal shorter than
-    /// `markRows` is read whole.
-    static func markRange(rows: Int) -> Range<Int> {
-        guard rows > 0 else { return 0..<0 }
-        return max(0, rows - markRows)..<rows
     }
 
     override func viewDidMoveToWindow() {
