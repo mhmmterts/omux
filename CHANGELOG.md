@@ -2,6 +2,14 @@
 
 All notable changes to omux are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+- **Open Recent Conversation says how large each conversation is,** beside its date: what it came to when it was last sent, so an expensive one is recognisable before it is opened. A row is named after the first thing typed in it, which says nothing about what picking it up again would cost.
+
+### Fixed
+- **A session follows the conversation it is actually on.** A /clear, "Start a new conversation" at Claude Code's cold-resume question, or a `claude --continue` typed into the shell leaves the terminal on a new conversation. The session stayed pinned to the old one, so the sidebar measured the conversation left behind, restarting the session went back to it instead of the one you had been talking to, and picking the old one out of Open Recent Conversation jumped to a session showing something else. The conversation left behind keeps its transcript and stays in the list.
+
 ## [0.12.7] - 2026-11-29
 
 ### Security
@@ -10,7 +18,6 @@ All notable changes to omux are listed here. Versions follow [Semantic Versionin
 - **Adding an MCP server asks first.** The Add server form now confirms in omux's own window, showing the command or address in full, before anything is added.
 
 ### Added
-- **Open Recent Conversation says how large each conversation is,** beside its date: what it came to when it was last sent, so an expensive one is recognisable before it is opened. A row is named after the first thing typed in it, which says nothing about what picking it up again would cost.
 - **Statistics: a range and Share.** 24 hours, 7 days, 30 days or a month, with everything on the page following it. Share makes a card to post or a full report, with a choice of projects and switches to hide project names, session titles and commit messages; copy it as an image or Markdown, or save a PNG or PDF. Thanks to Hasan Emir Yıldırım (#63).
 - **Migrate from Muxy.** Settings › Migration brings over Muxy's projects, with their pictures, and the settings omux has a counterpart for. Muxy's files are only read. Thanks to ZgrK (#86).
 - **Follow the system's light or dark appearance.** Settings › Appearance › Match system appearance, with a theme of your choice for each. Off by default. Thanks to Ahmet Bedir (#85).
@@ -23,7 +30,6 @@ All notable changes to omux are listed here. Versions follow [Semantic Versionin
 - **Mark files as viewed in Changes.** The mark goes away when the file changes again. Thanks to Anıl Soylu (#82).
 
 ### Fixed
-- **A session follows the conversation it is actually on.** A /clear, "Start a new conversation" at Claude Code's cold-resume question, or a `claude --continue` typed into the shell leaves the terminal on a new conversation. The session stayed pinned to the old one, so the sidebar measured the conversation left behind, restarting the session went back to it instead of the one you had been talking to, and picking the old one out of Open Recent Conversation jumped to a session showing something else. The conversation left behind keeps its transcript and stays in the list.
 - **A workspace omux can't read is kept, not saved over.** An unreadable `workspace.json` was replaced by "Default" and its backup a save later. The file is now copied aside first, one bad session no longer takes every project with it, and a notice says where the copy is. Thanks to Samet Samyeli (#75).
 - **An `omux` command that hangs up early no longer quits omux.** The guard from 0.12.5 missed the case where the tool was gone before omux picked up the connection. Thanks to Anıl Soylu (#84).
 - **A Codex conversation redraws only what changed**, not every finished command every five seconds. Thanks to Samet Samyeli (#74).
