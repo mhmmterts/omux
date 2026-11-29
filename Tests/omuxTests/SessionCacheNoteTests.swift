@@ -154,4 +154,5 @@ final class UsageLimitColourTests: XCTestCase {
         XCTAssertEqual(limit(kind: "", percent: 75).tint, Palette.needs)
         XCTAssertEqual(limit(kind: "", percent: 95).tint, Palette.error)
     }
+
 }

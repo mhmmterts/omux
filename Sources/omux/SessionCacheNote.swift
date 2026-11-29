@@ -130,12 +130,14 @@ final class SessionCacheMonitor: ObservableObject {
     @Published private(set) var readings: [UUID: SessionCacheNote.Reading] = [:]
     private var lookedAt: [UUID: Date] = [:]
     private var reading: Set<UUID> = []
-    private let interval: TimeInterval = 30
+    private let interval: TimeInterval
     private let queue = DispatchQueue(label: "net.pf1.omux.cache-note", qos: .utility)
+
+    init(interval: TimeInterval = 30) { self.interval = interval }
 
     /// The short label and the sentence behind it, asking for a fresh reading when one is due.
     func label(for id: UUID, transcript: @autoclosure () -> URL?) -> (short: String, full: String)? {
-        refreshIfDue(id, transcript())
+        refreshIfDue(id, transcript)
         guard let short = SessionCacheNote.shortLabel(for: readings[id]),
               let full = SessionCacheNote.note(for: readings[id]) else { return nil }
         return (short, full)
@@ -143,14 +145,17 @@ final class SessionCacheMonitor: ObservableObject {
 
     /// The note for a session, asking for a fresh reading when one is due.
     func note(for id: UUID, transcript: @autoclosure () -> URL?) -> String? {
-        refreshIfDue(id, transcript())
+        refreshIfDue(id, transcript)
         return SessionCacheNote.note(for: readings[id])
     }
 
-    private func refreshIfDue(_ id: UUID, _ url: URL?) {
+    /// Finding the transcript means walking the process table, to see which conversation the
+    /// session's `claude` is on: a sidebar redraw must not pay for it. The closure is called
+    /// only when a reading is actually due, which is once every `interval`.
+    private func refreshIfDue(_ id: UUID, _ transcript: () -> URL?) {
         if !reading.contains(id), Date().timeIntervalSince(lookedAt[id] ?? .distantPast) > interval {
             lookedAt[id] = Date()
-            if let url {
+            if let url = transcript() {
                 reading.insert(id)
                 queue.async { [weak self] in
                     let found = SessionCacheNote.reading(ofTranscriptAt: url)
