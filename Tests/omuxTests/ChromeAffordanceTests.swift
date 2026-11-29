@@ -269,6 +269,19 @@ final class TerminalDictationButtonTests: XCTestCase {
         XCTAssertFalse(button.listening, "the icon has to stop claiming to listen")
     }
 
+    /// The scan reads the screen's rows as text, without case, and stops at the first hit:
+    /// building a styled snapshot of every cell cost the main thread 0.9% of its time, three
+    /// times a second, to look for one word.
+    func testTheMarkIsFoundOnAnyRowWhateverItsCase() {
+        let marks = TerminalDictationButton.listeningMarks
+        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["› ", "  Listening… · tap to send"]))
+        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["TRANSCRIBING"]))
+        XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["› merhaba", "  auto mode on"]))
+        XCTAssertFalse(TerminalDictationButton.shows(marks, in: []))
+        // A word broken over two rows is no mark: the agent writes it on one line.
+        XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["liste", "ning"]))
+    }
+
     @MainActor
     func testAPressReachesTheButtonAndIsActedOn() {
         let (container, button) = pane()

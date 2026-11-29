@@ -861,6 +861,16 @@ final class TerminalDictationButton: NSView {
     /// The words the agent shows while it has the microphone.
     static let listeningMarks = ["listening", "transcribing"]
 
+    /// Whether any of these words is on one of these rows, matched without case. Stops at the
+    /// first hit: the mark the agent writes is one word on one row, and the whole screen is
+    /// scanned several times a second.
+    static func shows(_ words: [String], in rows: [String]) -> Bool {
+        for row in rows {
+            for word in words where row.range(of: word, options: .caseInsensitive) != nil { return true }
+        }
+        return false
+    }
+
     /// Reads the session's own screen and matches the button to it.
     func readState() {
         let running = agentRunning?() ?? true
@@ -869,12 +879,28 @@ final class TerminalDictationButton: NSView {
             needsDisplay = true
         }
         guard running else { return }
-        let text = (screenText?() ?? term?.visibleLines().joined(separator: "\n") ?? "").lowercased()
-        let now = Self.listeningMarks.contains { text.contains($0) }
+        // A window nobody can see says nothing worth a screenful of work; the next look is
+        // 0.3 seconds away, and moving back into a window reads the state again.
+        if let window, !window.occlusionState.contains(.visible) { return }
+        let now: Bool
+        if let text = screenText?() {
+            now = Self.shows(Self.listeningMarks, in: [text])
+        } else if let term {
+            // `visibleLines()` builds a styled snapshot of every cell on screen, with
+            // selection, links and attributes, and trims each row by reversing it twice.
+            // Searching for a word needs the text alone.
+            now = Self.shows(Self.listeningMarks, in: term.visibleRowsText(0..<Self.scanRows))
+        } else {
+            now = false
+        }
         guard now != listening else { return }
         listening = now
         needsDisplay = true
     }
+
+    /// How far down the screen the mark is looked for. `visibleRowsText` clamps the range to
+    /// the screen, so this only has to be past any terminal's height.
+    private static let scanRows = 4096
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
