@@ -1,0 +1,63 @@
+# Where things stand
+
+Fork of `onurozcan/omux` on branch `fix/rail-hover-delay`, merged up to upstream 0.12.7 and
+pushed to `fork`. Our own work on top is the terminal's scrollbar and microphone, the session
+conversation it follows, and this session's performance fixes.
+
+## Works
+
+- Merged upstream 0.12.7 into the branch. Two conflicts resolved by hand: `CHANGELOG.md`
+  (our entries moved to a new `[Unreleased]` above the released section) and
+  `Sources/omux/Store.swift` (our `~/.claude/sessions` record scan kept, upstream's
+  `CLAUDE_CONFIG_DIR` awareness and `claudeConversation` added on top).
+- `fork/main` fast-forwarded to upstream `main`.
+- Suite green: 329 + 17 + 27 tests, 0 failures, 5 skipped.
+- `/Applications/omux.app` built and installed, version 0.12.7.
+
+## This session's performance work, with the measurements
+
+Profiles were taken with `sample <pid> 15` (1 ms interval, 15000 main-thread samples).
+
+- Sidebar cache note (`b45ad29`): the note asked where a session's conversation is on every
+  redraw — a `sysctl(KERN_PROC_ALL)` walk of 980 processes, 0.30 ms and 635 KB each — though
+  the reading behind it is taken once every 30 s. `SessionCacheMonitor` now holds the
+  `@autoclosure` until a reading is due. Profile after: 0 samples.
+- The microphone's screen scan: 129 samples before. Reading the rows as text and matching the
+  bytes brought it to 20 (`685fc4a`, `e1b3d87`); the words it looked for ("listening",
+  "transcribing") were never what Claude Code writes, and a conversation naming them turned the
+  icon on. Scoping the scan to the foot of the screen (`2842e54`) and then dropping it
+  altogether (`12b334d`) took the cost to zero. The button now shows a microphone and nothing
+  else; the press that starts and stops recording never went through that scan.
+
+## Next step
+
+Nothing in flight. The branch has no pull request; `/ship` would open one.
+
+## Known and left alone
+
+- Terminal drawing is the main thread's largest cost, about 960 samples of 15000 while output
+  flows. It is inside `migueldeicaza/SwiftTerm` 1.2.0, so changing it means forking that
+  dependency.
+- `adoptLiveClaudeSession` walks the process table every 2 s per Claude session: 12 samples,
+  0.08%. Worth revisiting at twenty sessions, not at one.
+- `PullRequestMonitor` spawns one `gh` per worktree session every 60 s, including while omux is
+  in the background. Skipping it for an unseen window would change when pull request state
+  refreshes, so it waits on a decision.
+
+## Resuming
+
+    swift test                  # the whole suite
+    ./build.sh                  # builds and installs /Applications/omux.app
+    ./build.sh --beta           # a separate "omux Beta" with its own workspace
+    omux screen -n 8            # the foot of a session's screen, from inside one
+
+No API keys are needed for the build. `./build.sh --dist` needs the `omux-notary` keychain
+profile, which this fork has not used.
+
+## Session log
+
+- 2026-11-29: merged upstream 0.12.7, fixed the cache note's per-redraw process walk, then
+  measured and removed the microphone's screen scan after it turned out to search for words
+  Claude Code never writes.
+- 2026-11-28: merged 41 upstream commits (0.12.4 → 0.12.6 and after), resolving the
+  `Store.swift` live-session conflict by combining both sides.
