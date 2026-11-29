@@ -280,6 +280,12 @@ final class TerminalDictationButtonTests: XCTestCase {
         XCTAssertFalse(TerminalDictationButton.shows(marks, in: []))
         // A word broken over two rows is no mark: the agent writes it on one line.
         XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["liste", "ning"]))
+        // The scan folds ASCII letters by their bytes: nothing else may land on a mark.
+        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["LISTENING"]))
+        XCTAssertTrue(TerminalDictationButton.shows(marks, in: ["··· ÇALIŞIYOR ··· listening"]))
+        XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["LISTENINH", "kistening", "listenin"]))
+        XCTAssertFalse(TerminalDictationButton.shows(marks, in: ["çşğüöı ÇŞĞÜÖI ——— ✓"]))
+        XCTAssertFalse(TerminalDictationButton.shows(["listening"], in: ["LISTEN"]))
     }
 
     @MainActor

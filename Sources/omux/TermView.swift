@@ -861,12 +861,49 @@ final class TerminalDictationButton: NSView {
     /// The words the agent shows while it has the microphone.
     static let listeningMarks = ["listening", "transcribing"]
 
-    /// Whether any of these words is on one of these rows, matched without case. Stops at the
+    /// Whether any of these words is on one of these rows, ignoring ASCII case. Stops at the
     /// first hit: the mark the agent writes is one word on one row, and the whole screen is
     /// scanned several times a second.
+    ///
+    /// The bytes answer, because the words are ASCII. Foundation's
+    /// `range(of:options: .caseInsensitive)` case-folds every character through the Unicode
+    /// tables, which took 93 samples of a 15-second profile — more than the styled snapshot
+    /// this scan was written to avoid. A mark written in another alphabet is not matched; the
+    /// agent writes "listening…" and "transcribing…" in English.
     static func shows(_ words: [String], in rows: [String]) -> Bool {
+        let needles = words.map { Array($0.utf8) }
         for row in rows {
-            for word in words where row.range(of: word, options: .caseInsensitive) != nil { return true }
+            let hit = row.utf8.withContiguousStorageIfAvailable { bytes in
+                needles.contains { Self.containsFolded($0, in: bytes) }
+            }
+            if let hit {
+                if hit { return true }
+            } else if needles.contains(where: { Self.containsFolded($0, in: Array(row.utf8)) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// `needle` inside `hay`, ASCII letters matching whatever their case.
+    ///
+    /// `| 0x20` turns an upper-case ASCII letter into its lower-case one. Nothing else lands in
+    /// a–z that way: the bytes that do are exactly A–Z and a–z, and UTF-8's own bytes are all
+    /// 0x80 or above, which stay there. So a needle of lower-case letters cannot match anything
+    /// but those letters.
+    private static func containsFolded<H: RandomAccessCollection>(_ needle: [UInt8], in hay: H) -> Bool
+    where H.Element == UInt8, H.Index == Int {
+        guard !needle.isEmpty, hay.count >= needle.count else { return false }
+        let first = needle[0] | 0x20
+        var start = hay.startIndex
+        let last = hay.endIndex - needle.count
+        while start <= last {
+            if hay[start] | 0x20 == first {
+                var k = 1
+                while k < needle.count, hay[start + k] | 0x20 == needle[k] | 0x20 { k += 1 }
+                if k == needle.count { return true }
+            }
+            start += 1
         }
         return false
     }
