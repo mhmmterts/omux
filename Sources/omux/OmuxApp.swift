@@ -626,7 +626,12 @@ struct ContentView: View {
     @AppStorage(Prefs.accent) private var accentChoice = "neutral"
     @AppStorage(Prefs.colorBlindPalette) private var colorBlindPalette = false
     @AppStorage("panelWidth") private var panelWidth = 250.0
+    /// The width while the gutter is being dragged, before it is kept.
+    @State private var dragPanelWidth: Double?
     @ObservedObject private var home = HomeState.shared
+    /// What the panel is as wide as: the drag in progress, else what was kept.
+    private var shownPanelWidth: Double { PanelHandle.clamp(dragPanelWidth ?? panelWidth) }
+
     /// The session list is closed and the projects are on a rail: the rail stays, by itself.
     private var railAlone: Bool { !showSidebar && sidebarLayout == "rail" }
 
@@ -707,9 +712,15 @@ struct ContentView: View {
                 }
                 if showFiles, !home.shown, !store.showStats {
                     // As narrow as the sidebar by default; the gutter on its edge resizes it.
-                    PanelHandle(width: $panelWidth)
+                    // The drag moves view state; `panelWidth` is written once, on release.
+                    // Writing the default on every step of the drag put a synchronous
+                    // `UserDefaults` write and a defaults-changed notification between
+                    // each frame of the resize.
+                    PanelHandle(width: shownPanelWidth,
+                                onDrag: { dragPanelWidth = $0 },
+                                onEnd: { panelWidth = $0; dragPanelWidth = nil })
                     RightPanel(root: projectRoot, theme: theme)
-                        .frame(width: panelWidth)
+                        .frame(width: shownPanelWidth)
                         .padding(.bottom, Glass.gap)
                         .padding(.trailing, Glass.gap)
                         .ignoresSafeArea(.container, edges: .top)
@@ -1044,23 +1055,56 @@ extension View {
     }
 }
 
+/// AppKit owns the cursor over a rect it was handed, and resets it on every mouse move.
+/// Pushing and popping `NSCursor` from SwiftUI's `onHover` leaves the stack unbalanced
+/// whenever a hover begins or ends without its pair — a drag that leaves the strip, a window
+/// that loses focus mid-hover — and the cursor then stays whatever was pushed last. A cursor
+/// rect cannot get out of balance, because nothing is stacked.
+private struct ResizeCursor: NSViewRepresentable {
+    final class Strip: NSView {
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+        // Cursor rects are the window's business, not the hit test's: the strip can stay
+        // invisible to clicks and still own the cursor over itself.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> Strip { Strip() }
+    func updateNSView(_ view: Strip, context: Context) {}
+}
+
 /// The gutter between the session and the right panel: drag it to resize the panel.
 struct PanelHandle: View {
-    @Binding var width: Double
+    /// The width the panel has now.
+    let width: Double
+    /// Called on every step of the drag; the caller holds this in view state, not in defaults.
+    let onDrag: (Double) -> Void
+    /// Called once the mouse is up, with the width to keep.
+    let onEnd: (Double) -> Void
     @State private var startWidth: Double?
+
+    /// The panel's limits, with a width that is not a number taking the default rather than
+    /// reaching the layout.
+    static func clamp(_ width: Double) -> Double {
+        min(max(width.isFinite ? width : 250, 220), 900)
+    }
 
     var body: some View {
         Color.clear
             .frame(width: Glass.gap)
             .overlay {
                 Color.clear.frame(width: 9).contentShape(Rectangle())
-                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                    .background(ResizeCursor())
                     .gesture(DragGesture(minimumDistance: 1)
                         .onChanged { value in
-                            if startWidth == nil { startWidth = width }
-                            width = min(max((startWidth ?? width) - value.translation.width, 220), 900)
+                            let start = startWidth ?? width
+                            if startWidth == nil { startWidth = start }
+                            onDrag(Self.clamp(start - value.translation.width))
                         }
-                        .onEnded { _ in startWidth = nil })
+                        .onEnded { value in
+                            let start = startWidth ?? width
+                            startWidth = nil
+                            onEnd(Self.clamp(start - value.translation.width))
+                        })
             }
     }
 }

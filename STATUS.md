@@ -29,9 +29,44 @@ Profiles were taken with `sample <pid> 15` (1 ms interval, 15000 main-thread sam
   altogether (`12b334d`) took the cost to zero. The button now shows a microphone and nothing
   else; the press that starts and stops recording never went through that scan.
 
+## This session: the panel gutter, and the crash reports
+
+Four macOS crash reports from 2026-11-29 and 2026-11-30, all version 0.12.6/0.12.7:
+
+- Three are one trap, inside the SwiftTerm dependency:
+  `Swift runtime failure: Double value cannot be converted to Int because it is either
+  infinite or NaN` in `TerminalView.calculateMouseHitLocked(at:)`
+  (`MacTerminalView.swift:3759`), reached from `mouseUp`. The line is
+  `Int(point.x / cellDimension.width)`, with no guard; `MacTerminalView.swift:4456`
+  already guards the same cell height for the wheel, so upstream knows the case exists.
+  **The exact source of the non-finite value is not established.** Ruled out by
+  measurement: an `NSView` cannot hold a NaN frame (AppKit traps first in
+  `_NSViewValidateGeometry`), and `window?.backingScaleFactor` returned 2.0 even for a
+  window placed off every screen, so neither path produces it. Fixing the trap site means
+  forking `migueldeicaza/SwiftTerm`; nothing in omux can reach `cellDimension`.
+- The fourth is an `NSException` out of `-[NSWindow _postWindowNeedsUpdateConstraints]`,
+  under about twenty nested `_informContainerThatSubviewsNeedUpdateConstraints` frames
+  below `NSHostingView.updateConstraints()`. Layout thrash, not a value.
+
+Fixed in omux meanwhile:
+
+- The right panel's gutter wrote `@AppStorage("panelWidth")` on every step of the drag,
+  putting a synchronous `UserDefaults` write and a defaults-changed notification between
+  each frame. The drag now moves view state (`dragPanelWidth`) and the default is written
+  once, on release.
+- The gutter set the cursor with `NSCursor.resizeLeftRight.push()` / `.pop()` from
+  `onHover`. A hover that begins or ends without its pair leaves that stack unbalanced and
+  the cursor stuck. It is a cursor rect now, which AppKit owns and cannot unbalance.
+- `TerminalHost.Container.place()` clamps the pane's bounds and the scrollbar's strip, so
+  the session is never handed a negative or non-finite width. Worth keeping whatever the
+  trap turns out to be: a test that gave the pane an infinite width made SwiftTerm allocate
+  until the machine ran out of application memory.
+
 ## Next step
 
-Nothing in flight. The branch has no pull request; `/ship` would open one.
+Decide whether to fork `migueldeicaza/SwiftTerm` and guard `calculateMouseHitLocked`.
+Until then the click crash can still happen. The stuck cursor and the gutter's jank need a
+check by hand: drag the gutter between the session and the files panel. The branch has no pull request; `/ship` would open one.
 
 ## Known and left alone
 
@@ -56,6 +91,9 @@ profile, which this fork has not used.
 
 ## Session log
 
+- 2026-11-30: read the four crash reports, found three of them to be one unguarded `Int()`
+  conversion in SwiftTerm's mouse handling, and fixed the right panel's gutter: the
+  per-frame defaults write, the unbalanced cursor stack, and the pane's unclamped geometry.
 - 2026-11-29: merged upstream 0.12.7, fixed the cache note's per-redraw process walk, then
   measured and removed the microphone's screen scan after it turned out to search for words
   Claude Code never writes.

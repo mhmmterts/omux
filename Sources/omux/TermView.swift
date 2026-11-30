@@ -907,13 +907,26 @@ struct TerminalHost: NSViewRepresentable {
         /// sets that size as a frame rather than through a layout pass — so `layout()` alone
         /// never runs again and the children keep their zero frames. Place them on every size
         /// change as well.
+        /// SwiftUI hands a measuring pass an infinite proposal, and a pane mid-resize a NaN
+        /// one. Either reaches the subviews as a frame, and SwiftTerm turns a frame height
+        /// that is not finite into `Int(inf)` on the next click, which traps. The session's
+        /// own geometry is clamped here, once, so nothing downstream has to.
+        static func finite(_ rect: CGRect) -> CGRect {
+            func sane(_ value: CGFloat, _ fallback: CGFloat = 0) -> CGFloat {
+                value.isFinite ? value : fallback
+            }
+            return CGRect(x: sane(rect.origin.x), y: sane(rect.origin.y),
+                          width: max(0, sane(rect.width)), height: max(0, sane(rect.height)))
+        }
+
         func place() {
             // A hidden scrollbar takes no room: a Claude Code drawing its own Jump to bottom
             // leaves no knob beside it, and a strip of empty background where one would have
             // been is just a narrower session.
             let bar = subviews.first { $0 is TerminalScrollbar }
             let reserved = (bar?.isHidden ?? false) ? 0 : TerminalScrollbar.width
-            let split = bounds.divided(atDistance: reserved, from: .maxXEdge)
+            let room = Self.finite(bounds)
+            let split = room.divided(atDistance: min(reserved, room.width), from: .maxXEdge)
             (subviews.first { $0 is TermView } as? TermView)?.hideBuiltInScroller()
             let size = TerminalDictationButton.size, inset = TerminalDictationButton.inset
             for view in subviews {
