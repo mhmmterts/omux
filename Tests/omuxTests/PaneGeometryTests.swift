@@ -1,14 +1,8 @@
 import XCTest
 @testable import omux
 
-/// The pane's geometry, and the gutter's.
-///
-/// `Container.finite` and the narrow-pane clamp exist because `place()` divides the pane's
-/// bounds and hands the slices straight to the session and the scrollbar: a width below the
-/// scrollbar's strip used to leave the session a negative one. The infinite and NaN cases are
-/// checked on the function, not through `NSView.frame`: AppKit traps in
-/// `_NSViewValidateGeometry` on a NaN frame and hangs on an infinite one, long before `place()`
-/// is reached, so a view is the wrong place to test them from.
+/// The pane's geometry, and the gutter's. The infinite and NaN cases go through `finite`
+/// rather than `NSView.frame`: AppKit traps on a NaN frame and hangs on an infinite one.
 @MainActor
 final class PaneGeometryTests: XCTestCase {
     private func pane(_ bounds: NSRect) -> (TerminalHost.Container, TermView, TerminalScrollbar) {
@@ -52,8 +46,6 @@ final class PaneGeometryTests: XCTestCase {
         XCTAssertEqual(bar.frame.width, TerminalScrollbar.width)
     }
 
-    /// The gutter's own arithmetic: a drag never leaves the panel outside its limits, and a
-    /// width that is not a finite number takes the default instead of reaching the layout.
     func testTheGutterKeepsThePanelWithinItsLimits() {
         XCTAssertEqual(PanelHandle.clamp(250), 250)
         XCTAssertEqual(PanelHandle.clamp(10), 220)

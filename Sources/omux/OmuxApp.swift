@@ -629,7 +629,7 @@ struct ContentView: View {
     /// The width while the gutter is being dragged, before it is kept.
     @State private var dragPanelWidth: Double?
     @ObservedObject private var home = HomeState.shared
-    /// What the panel is as wide as: the drag in progress, else what was kept.
+    /// The drag in progress, else what was kept.
     private var shownPanelWidth: Double { PanelHandle.clamp(dragPanelWidth ?? panelWidth) }
 
     /// The session list is closed and the projects are on a rail: the rail stays, by itself.
@@ -713,9 +713,6 @@ struct ContentView: View {
                 if showFiles, !home.shown, !store.showStats {
                     // As narrow as the sidebar by default; the gutter on its edge resizes it.
                     // The drag moves view state; `panelWidth` is written once, on release.
-                    // Writing the default on every step of the drag put a synchronous
-                    // `UserDefaults` write and a defaults-changed notification between
-                    // each frame of the resize.
                     PanelHandle(width: shownPanelWidth,
                                 onDrag: { dragPanelWidth = $0 },
                                 onEnd: { panelWidth = $0; dragPanelWidth = nil })
@@ -1055,16 +1052,11 @@ extension View {
     }
 }
 
-/// AppKit owns the cursor over a rect it was handed, and resets it on every mouse move.
-/// Pushing and popping `NSCursor` from SwiftUI's `onHover` leaves the stack unbalanced
-/// whenever a hover begins or ends without its pair — a drag that leaves the strip, a window
-/// that loses focus mid-hover — and the cursor then stays whatever was pushed last. A cursor
-/// rect cannot get out of balance, because nothing is stacked.
+/// A cursor rect for the gutter: unlike `NSCursor.push()`/`.pop()`, it cannot get out of balance.
 private struct ResizeCursor: NSViewRepresentable {
     final class Strip: NSView {
         override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
-        // Cursor rects are the window's business, not the hit test's: the strip can stay
-        // invisible to clicks and still own the cursor over itself.
+        // Cursor rects are the window's business, so the strip can stay invisible to clicks.
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 
@@ -1074,16 +1066,13 @@ private struct ResizeCursor: NSViewRepresentable {
 
 /// The gutter between the session and the right panel: drag it to resize the panel.
 struct PanelHandle: View {
-    /// The width the panel has now.
     let width: Double
-    /// Called on every step of the drag; the caller holds this in view state, not in defaults.
+    /// Every step of the drag; the caller holds this in view state, not in defaults.
     let onDrag: (Double) -> Void
-    /// Called once the mouse is up, with the width to keep.
+    /// Once the mouse is up, with the width to keep.
     let onEnd: (Double) -> Void
     @State private var startWidth: Double?
 
-    /// The panel's limits, with a width that is not a number taking the default rather than
-    /// reaching the layout.
     static func clamp(_ width: Double) -> Double {
         min(max(width.isFinite ? width : 250, 220), 900)
     }
@@ -1094,7 +1083,9 @@ struct PanelHandle: View {
             .overlay {
                 Color.clear.frame(width: 9).contentShape(Rectangle())
                     .background(ResizeCursor())
-                    .gesture(DragGesture(minimumDistance: 1)
+                    // Global, not local: the gutter's own space moves as the panel resizes,
+                    // which feeds back into the next translation.
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
                             let start = startWidth ?? width
                             if startWidth == nil { startWidth = start }

@@ -57,6 +57,12 @@ Fixed in omux meanwhile:
 - The gutter set the cursor with `NSCursor.resizeLeftRight.push()` / `.pop()` from
   `onHover`. A hover that begins or ends without its pair leaves that stack unbalanced and
   the cursor stuck. It is a cursor rect now, which AppKit owns and cannot unbalance.
+- The gutter's `DragGesture` measured itself in its own (local) coordinate space, which
+  moves as the panel resizes: widening the panel slid the gutter left, the next
+  `translation` was read from the new place, and the width went back. That feedback is why
+  the resize stuttered and ran behind the mouse. It measures in `.global` now, as the pane
+  splitter already did with its `pane-split` space. No test covers this — a gesture's
+  coordinate space is not reachable from one; it needs a check by hand.
 - `TerminalHost.Container.place()` clamps the pane's bounds and the scrollbar's strip, so
   the session is never handed a negative or non-finite width. Worth keeping whatever the
   trap turns out to be: a test that gave the pane an infinite width made SwiftTerm allocate

@@ -907,10 +907,7 @@ struct TerminalHost: NSViewRepresentable {
         /// sets that size as a frame rather than through a layout pass — so `layout()` alone
         /// never runs again and the children keep their zero frames. Place them on every size
         /// change as well.
-        /// SwiftUI hands a measuring pass an infinite proposal, and a pane mid-resize a NaN
-        /// one. Either reaches the subviews as a frame, and SwiftTerm turns a frame height
-        /// that is not finite into `Int(inf)` on the next click, which traps. The session's
-        /// own geometry is clamped here, once, so nothing downstream has to.
+        /// A non-finite width reaches SwiftTerm as an unbounded column count.
         static func finite(_ rect: CGRect) -> CGRect {
             func sane(_ value: CGFloat, _ fallback: CGFloat = 0) -> CGFloat {
                 value.isFinite ? value : fallback
