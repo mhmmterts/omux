@@ -29,50 +29,59 @@ Profiles were taken with `sample <pid> 15` (1 ms interval, 15000 main-thread sam
   altogether (`12b334d`) took the cost to zero. The button now shows a microphone and nothing
   else; the press that starts and stops recording never went through that scan.
 
-## This session: the panel gutter, and the crash reports
+## The click crash: found, reproduced, guarded
 
-Four macOS crash reports from 2026-11-29 and 2026-11-30, all version 0.12.6/0.12.7:
+Five crash reports, 2026-11-29 to 2026-12-01, all `EXC_BREAKPOINT`, all the same line:
 
-- Three are one trap, inside the SwiftTerm dependency:
-  `Swift runtime failure: Double value cannot be converted to Int because it is either
-  infinite or NaN` in `TerminalView.calculateMouseHitLocked(at:)`
-  (`MacTerminalView.swift:3759`), reached from `mouseUp`. The line is
-  `Int(point.x / cellDimension.width)`, with no guard; `MacTerminalView.swift:4456`
-  already guards the same cell height for the wheel, so upstream knows the case exists.
-  **The exact source of the non-finite value is not established.** Ruled out by
-  measurement: an `NSView` cannot hold a NaN frame (AppKit traps first in
-  `_NSViewValidateGeometry`), and `window?.backingScaleFactor` returned 2.0 even for a
-  window placed off every screen, so neither path produces it. Fixing the trap site means
-  forking `migueldeicaza/SwiftTerm`; nothing in omux can reach `cellDimension`.
-- The fourth is an `NSException` out of `-[NSWindow _postWindowNeedsUpdateConstraints]`,
-  under about twenty nested `_informContainerThatSubviewsNeedUpdateConstraints` frames
-  below `NSHostingView.updateConstraints()`. Layout thrash, not a value.
+    Swift runtime failure: Double value cannot be converted to Int
+    because it is either infinite or NaN
+    TerminalView.calculateMouseHitLocked(at:)   MacTerminalView.swift:3759
+    TerminalView.mouseUp(with:)                 MacTerminalView.swift:4054
 
-Fixed in omux meanwhile:
+The non-finite value is the click's own point. `Tests/omuxTests/MouseGuardTests.swift`
+sends `TermView` a `leftMouseUp` whose `locationInWindow` is NaN; with the guard removed
+the test runner dies with `signal code 5`, the same trap as the reports.
 
-- The right panel's gutter wrote `@AppStorage("panelWidth")` on every step of the drag,
-  putting a synchronous `UserDefaults` write and a defaults-changed notification between
-  each frame. The drag now moves view state (`dragPanelWidth`) and the default is written
-  once, on release.
-- The gutter set the cursor with `NSCursor.resizeLeftRight.push()` / `.pop()` from
-  `onHover`. A hover that begins or ends without its pair leaves that stack unbalanced and
-  the cursor stuck. It is a cursor rect now, which AppKit owns and cannot unbalance.
-- The gutter's `DragGesture` measured itself in its own (local) coordinate space, which
-  moves as the panel resizes: widening the panel slid the gutter left, the next
-  `translation` was read from the new place, and the width went back. That feedback is why
-  the resize stuttered and ran behind the mouse. It measures in `.global` now, as the pane
-  splitter already did with its `pane-split` space. No test covers this — a gesture's
-  coordinate space is not reachable from one; it needs a check by hand.
-- `TerminalHost.Container.place()` clamps the pane's bounds and the scrollbar's strip, so
-  the session is never handed a negative or non-finite width. Worth keeping whatever the
-  trap turns out to be: a test that gave the pane an infinite width made SwiftTerm allocate
-  until the machine ran out of application memory.
+Where such an event comes from is not proven. The user runs **AutoRaise**, which focuses
+the window under the pointer, and the last crash followed a screenshot and an automatic
+focus into omux. That fits, but the log line below is what will name the value next time.
+
+Guarded in `TermView`, without forking SwiftTerm: `mouseDown`, `mouseDragged`, `mouseUp`
+and `rightMouseDown` are `open`, so omux overrides them and drops an event whose point, or
+whose cell grid (`getOptimalFrameSize()`, which is `cellDimension` times the rows and
+columns), is not finite. Each drop logs to subsystem `net.pf1.omux`, category
+`mouse-guard`:
+
+    log stream --predicate 'subsystem == "net.pf1.omux" && category == "mouse-guard"'
+
+`mouseMoved` and `scrollWheel` are `public`, not `open`, so they are not covered;
+`scrollWheel` guards the cell height itself at `MacTerminalView.swift:4456`.
+
+A sixth report is different: an `NSException` out of
+`-[NSWindow _postWindowNeedsUpdateConstraints]`, under about twenty nested
+`_informContainerThatSubviewsNeedUpdateConstraints` frames below
+`NSHostingView.updateConstraints()`. Layout thrash, not a value. Unexplained.
+
+## The right panel's gutter
+
+- It wrote `@AppStorage("panelWidth")` on every step of the drag, putting a synchronous
+  `UserDefaults` write and a defaults-changed notification between each frame. The drag
+  moves view state now; the default is written once, on release.
+- Its `DragGesture` measured in its own (local) coordinate space, which moves as the panel
+  resizes: widening the panel slid the gutter left, the next `translation` was read from
+  the new place, and the width went back. That feedback is why the resize stuttered and ran
+  behind the mouse. It measures in `.global` now, as the pane splitter already did.
+- The cursor came from `NSCursor.resizeLeftRight.push()` / `.pop()` in `onHover`, a stack
+  that goes out of balance when a hover begins or ends without its pair. It is a cursor
+  rect now. **Not yet checked by hand.**
+- `TerminalHost.Container.place()` clamps the pane's bounds and the scrollbar's strip. A
+  test that gave the pane an infinite width made SwiftTerm allocate until the machine ran
+  out of application memory.
 
 ## Next step
 
-Decide whether to fork `migueldeicaza/SwiftTerm` and guard `calculateMouseHitLocked`.
-Until then the click crash can still happen. The stuck cursor and the gutter's jank need a
-check by hand: drag the gutter between the session and the files panel. The branch has no pull request; `/ship` would open one.
+Watch for another crash report. If one arrives, `log stream` on `mouse-guard` says which
+input was bad. Check the gutter's cursor by hand.
 
 ## Known and left alone
 
@@ -96,6 +105,11 @@ No API keys are needed for the build. `./build.sh --dist` needs the `omux-notary
 profile, which this fork has not used.
 
 ## Session log
+
+- 2026-12-01: reproduced the click crash in a test — a `mouseUp` whose `locationInWindow`
+  is NaN traps inside SwiftTerm — and guarded the four `open` mouse handlers in `TermView`,
+  so no fork of SwiftTerm is needed. Fixed the gutter's drag, which measured itself in a
+  coordinate space that moved as the panel resized.
 
 - 2026-11-30: read the four crash reports, found three of them to be one unguarded `Int()`
   conversion in SwiftTerm's mouse handling, and fixed the right panel's gutter: the

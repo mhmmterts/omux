@@ -542,6 +542,55 @@ final class TermView: LocalProcessTerminalView {
             self.onEvent?(.bell)
         }
     }
+
+    // MARK: - Guarding SwiftTerm's mouse arithmetic
+
+    /// SwiftTerm turns a click into a grid cell with an unguarded `Int()`
+    /// (`MacTerminalView.swift:3759`), which traps on a value that is infinite or NaN. Both
+    /// of its inputs are reachable from here: the point is the event's, and the divisor is
+    /// the cell size, which `getOptimalFrameSize()` is `cellDimension` multiplied by the
+    /// rows and columns. A click that would trap is dropped instead. `mouseMoved` and
+    /// `scrollWheel` are `public`, not `open`, so they cannot be covered this way;
+    /// `scrollWheel` guards the cell height itself at `MacTerminalView.swift:4456`.
+    func wouldTrapSwiftTermsMouseArithmetic(_ event: NSEvent) -> Bool {
+        let point = event.locationInWindow
+        if !point.x.isFinite || !point.y.isFinite {
+            Self.mouseGuardLog.error("dropped a mouse event at a point that is not finite: \(String(describing: point), privacy: .public)")
+            return true
+        }
+        let optimal = superview == nil ? frame : getOptimalFrameSize()
+        if !optimal.width.isFinite || !optimal.height.isFinite {
+            Self.mouseGuardLog.error("dropped a mouse event: the cell grid is not finite, \(String(describing: optimal), privacy: .public)")
+            return true
+        }
+        if !frame.width.isFinite || !frame.height.isFinite {
+            Self.mouseGuardLog.error("dropped a mouse event: the view's frame is not finite, \(String(describing: self.frame), privacy: .public)")
+            return true
+        }
+        return false
+    }
+
+    static let mouseGuardLog = Logger(subsystem: "net.pf1.omux", category: "mouse-guard")
+
+    override func mouseDown(with event: NSEvent) {
+        guard !wouldTrapSwiftTermsMouseArithmetic(event) else { return }
+        super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !wouldTrapSwiftTermsMouseArithmetic(event) else { return }
+        super.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard !wouldTrapSwiftTermsMouseArithmetic(event) else { return }
+        super.mouseUp(with: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard !wouldTrapSwiftTermsMouseArithmetic(event) else { return }
+        super.rightMouseDown(with: event)
+    }
 }
 
 /// The scrollbar omux draws down the right of a terminal: a knob whose size is the share of the
