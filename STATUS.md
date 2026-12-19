@@ -11,7 +11,9 @@ conversation it follows, and this session's performance fixes.
   `Sources/omux/Store.swift` (our `~/.claude/sessions` record scan kept, upstream's
   `CLAUDE_CONFIG_DIR` awareness and `claudeConversation` added on top).
 - `fork/main` fast-forwarded to upstream `main`.
-- Suite green: 329 + 17 + 27 tests, 0 failures, 5 skipped.
+- Suite green: 340 + 17 + 27 tests, 0 failures, 5 skipped.
+- Merged upstream `92d8757` (2026-12-19) cleanly: `site/` and `README.md` only, no Swift
+  source touched, so no version bump.
 - `/Applications/omux.app` built and installed, version 0.12.7.
 
 ## This session's performance work, with the measurements
