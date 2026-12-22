@@ -5,6 +5,10 @@
 #                         preferences and workspace, so you can try a branch next to the release build.
 #   ./build.sh --beta-main  stages build/beta-main/omux.app with automatic updates off on the regular
 #                           workspace. Install manually when ready to replace the main app.
+#   ./build.sh --fast     the same install, built unoptimised: one changed file takes about
+#                         8 seconds against 174 for the release build, because release
+#                         optimises the whole 39,000-line module as one job whatever you
+#                         touched. The app runs slower. For your own machine, not for sharing.
 #   ./build.sh --dist     builds a distributable release: signed with the Developer ID certificate,
 #                         hardened runtime, notarized and stapled; produces build/omux-<version>.dmg
 #                         and build/omux-<version>.zip. Doesn't install anything.
@@ -20,6 +24,7 @@ cd "$(dirname "$0")"
 NAME=omux
 BUNDLE_ID=net.pf1.omux
 MODE=install
+CONFIG=release
 BETA_MAIN=0
 NOTARIZE=1
 NOTARY_PROFILE=${NOTARY_PROFILE:-omux-notary}
@@ -27,6 +32,7 @@ for arg in "$@"; do
   case "$arg" in
     --beta) NAME="omux Beta"; BUNDLE_ID=net.pf1.omux.beta ;;
     --beta-main) BETA_MAIN=1 ;;
+    --fast) CONFIG=debug ;;
     --dist) MODE=dist ;;
     --no-notarize) NOTARIZE=0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
@@ -51,16 +57,20 @@ if [[ "$MODE" == dist ]]; then
   done
 fi
 
-swift build -c release 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | tail -20
+if [[ "$CONFIG" != release && "$MODE" != install ]]; then
+  echo "--fast installs locally; a distributable build is always optimised." >&2
+  exit 2
+fi
+swift build -c "$CONFIG" 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | tail -20
 
 APP="build/$NAME.app"
 if (( BETA_MAIN )); then APP="build/beta-main/$NAME.app"; fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/omux "$APP/Contents/MacOS/omux"
+cp ".build/$CONFIG/omux" "$APP/Contents/MacOS/omux"
 # The `omux` command line tool, on the PATH of every session the app starts.
 mkdir -p "$APP/Contents/Resources/bin"
-cp .build/release/omux-cli "$APP/Contents/Resources/bin/omux"
+cp ".build/$CONFIG/omux-cli" "$APP/Contents/Resources/bin/omux"
 cp Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" -c "Set :CFBundleName $NAME" \
   -c "Set :NSServices:0:NSMenuItem:default Open in $NAME" -c "Set :NSServices:0:NSPortName $NAME" "$APP/Contents/Info.plist"
@@ -81,7 +91,7 @@ if (( ${#HOST_BUILDS} )); then
   mkdir -p "$APP/Contents/Resources/host"
   cp build/host/omux-host-linux-*.tar.xz build/host/omux-host-linux-*.sha256 "$APP/Contents/Resources/host/"
 fi
-for bundle in .build/release/*.bundle; do
+for bundle in .build/$CONFIG/*.bundle; do
   [ -e "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/"
 done
 # Sparkle, for updates. The binary looks for it in Contents/Frameworks (see Package.swift).
@@ -138,7 +148,7 @@ if [[ "$MODE" == "install" ]]; then
   # One bundle only: the copy under build/ is the staging area, not a second app to open by
   # mistake. --dist and --beta-main keep theirs, because that is what they produce.
   rm -rf "$APP"
-  echo "Built and installed /Applications/$NAME.app ($SIZE)"
+  echo "Built and installed /Applications/$NAME.app ($SIZE, $CONFIG)"
   exit 0
 fi
 

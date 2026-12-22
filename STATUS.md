@@ -27,6 +27,11 @@ conversation it follows, and this session's performance fixes.
   `CodexConnection.connectAttempts` (8.47 s to 0.39 s). `TranscriptTests`' cap test went from
   300 to 200 records, 12 MB against an 8 MB ceiling (6.22 s to 4.17 s). No test was deleted:
   the ten that look assertion-free all fail through `waitUntil` or a trap instead.
+- `build.sh --fast` installs an unoptimised build: 8 s to compile one changed file against
+  174 s, measured 2026-12-22, because release optimises the whole 39,059-line `omux` module as
+  one job whatever you touched (debug 8 s, release 174 s, nothing changed 4 s). Packaging and
+  signing add about 35 s either way, so a fast install is 43 s against roughly 220 s. The app
+  is slower and the bundle is 68M against 42M. `--fast` is refused with `--dist`.
 - `build.sh` removes `build/omux.app` after installing, so the only bundle is the one in
   `/Applications`. `--dist` and `--beta-main` keep theirs, which is what they produce.
 - Fixes on top of 0.13.2, all ours: `RailOrder` in `WorkspaceRail.swift` brings the idle
