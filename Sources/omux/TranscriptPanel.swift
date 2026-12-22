@@ -1,15 +1,74 @@
 import AppKit
 import SwiftUI
 
-// The transcript view (beta): a session's conversation as chat, with a compose box that types
+/// Snapshot the exact additions before asking the user. Reading the source
+/// again after confirmation could import a different set of commands.
+struct MCPImportPlan {
+    struct Entry {
+        let name: String
+        let preview: String
+        let arguments: [String]
+    }
+    let entries: [Entry]
+    let skipped: [String]
+
+    init(_ servers: [(name: String, server: [String: Any])]) {
+        var entries = [Entry](), skipped = [String]()
+        for (name, server) in servers {
+            guard AgentConfig.validName(name) else { skipped.append("Invalid server name"); continue }
+            // Codex CLI takes environment values in process arguments. Never
+            // copy these, or silently drop credentials and import a broken server.
+            if ["env", "headers"].contains(where: { key in
+                server[key] != nil && (server[key] as? [String: Any])?.isEmpty != true
+            }) {
+                skipped.append("\(name) · environment variables or headers")
+                continue
+            }
+            let base = ["mcp", "add", name]
+            if let url = server["url"] as? String, Self.validAddress(url) {
+                entries.append(Entry(name: name, preview: url, arguments: base + ["--url", url]))
+            } else if server["url"] == nil, let command = server["command"] as? String,
+                      let args = (server["args"] ?? [String]()) as? [String] {
+                let words = [command] + args
+                let preview = AgentConfig.mcpCommandPreview(words)
+                guard AgentConfig.mcpCommand(preview) == words else {
+                    skipped.append("\(name) · invalid command")
+                    continue
+                }
+                entries.append(Entry(name: name, preview: preview, arguments: base + ["--"] + words))
+            } else {
+                skipped.append("\(name) · unsupported configuration")
+            }
+        }
+        self.entries = entries
+        self.skipped = skipped
+    }
+
+    static func validAddress(_ text: String) -> Bool {
+        guard text.range(of: "${", options: .literal) == nil,
+              !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0) }),
+              let url = URLComponents(string: text), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return false }
+        return true
+    }
+
+    var review: String {
+        var lines = entries.map { "\($0.name)\n\($0.preview)" }
+        if !skipped.isEmpty { lines.append("Skipped · configure separately\n" + skipped.joined(separator: "\n")) }
+        return lines.joined(separator: "\n\n")
+    }
+}
+
+// The transcript view: a session's conversation as chat, with a compose box that types
 // into the terminal. The page is WebKit (TranscriptWebView); the cards that answer the agent
 // (TranscriptCards.swift) and the compose box (TranscriptCompose.swift) are native.
 
 struct TranscriptPanel: View {
     @EnvironmentObject var store: Store
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var codex = CodexManager.shared
-    @ObservedObject private var agents = AgentMonitor.shared
+    @ObservedObject private var agents = BackgroundAgents.shared
     @StateObject private var model: SessionTranscript
     let tabID: UUID
     let name: String
@@ -45,7 +104,7 @@ struct TranscriptPanel: View {
     @State private var held: [String] = []
     /// Prompts waiting for the agent to come up, sent in order once it has: the hand-off
     /// written on a switch, then what the user typed meanwhile.
-    @State private var starting: [(text: String, echoed: Bool)] = []
+    @State private var starting: [(text: String, echoed: Bool, advance: Bool)] = []
     @AppStorage(Prefs.accent) private var accentChoice = "neutral"
     @AppStorage(Prefs.transcriptFont) private var transcriptFont = ""
     @AppStorage(Prefs.transcriptSize) private var transcriptSize = 12.0
@@ -54,9 +113,11 @@ struct TranscriptPanel: View {
     @AppStorage(Prefs.transcriptBubbles) private var transcriptBubbles = "tinted"
     @AppStorage(Prefs.transcriptTimestamps) private var transcriptTimestamps = true
     @AppStorage(Prefs.colorBlindPalette) private var colorBlindPalette = false
+    @ObservedObject private var inspector = SessionInspector.shared
     private var style: TranscriptStyle {
         TranscriptStyle(accent: accentChoice, font: transcriptFont, size: transcriptSize, width: transcriptWidth,
                         density: transcriptDensity, bubbles: transcriptBubbles, timestamps: transcriptTimestamps, layout: transcriptLayout,
+                        readingMode: Persistence.workspaceEnabled ? (inspector.layout.focus ? "focus" : "review") : "",
                         colorBlind: colorBlindPalette)
     }
     @AppStorage(Prefs.transcriptLayout) private var transcriptLayout = "cards"
@@ -77,31 +138,38 @@ struct TranscriptPanel: View {
         _model = StateObject(wrappedValue: TranscriptModels.shared.model(for: tab, provider: provider, claudeFile: claudeFile, claudeFolder: claudeFolder, codexThread: codexThread))
     }
 
-    private var isAgent: Bool { provider == .claude || provider == .codex }
+    private var isAgent: Bool { provider.isAgent }
 
     var body: some View { WithRuntime(tabID) { _ in sessionBody } }
 
     /// Drawn again whenever this session's live state changes; see `WithRuntime`.
     @ViewBuilder private var sessionBody: some View {
         let runtime = store.runtime[tabID] ?? TabRuntime()
+        let showStart = Persistence.workspaceEnabled && model.isEmptyConversation &&
+            (runtime.statusState == nil || runtime.statusState == .idle || runtime.statusState == .done)
+        let ready = pageReady && model.loaded
         VStack(spacing: 0) {
             header(runtime)
             ZStack {
                 TranscriptWebView(slot: slot, tabID: tabID, model: model, blocksVersion: model.version, envelope: envelope(runtime), theme: theme, style: style,
                                   onClick: select, onDragEdge: hooks?.edgeChanged, onDropSession: hooks?.dropped, onMessage: handle)
-                    .opacity(pageReady ? 1 : 0)
-                if !pageReady {
+                    .opacity(ready && !showStart ? 1 : 0)
+                    .accessibilityHidden(!ready || showStart)
+                if showStart {
+                    SessionStartView(tabID: tabID)
+                } else if !ready {
                     TranscriptStandIn(blocks: model.blocks, notice: model.notice, loading: !model.loaded)
                         .transition(.opacity)
                         .task(id: model.loaded) {
                             // A page that never reports in shouldn't hide the conversation for good.
                             guard model.loaded else { return }
                             try? await Task.sleep(for: .seconds(4))
+                            guard !Task.isCancelled else { return }
                             pageReady = true
                         }
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: pageReady)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: ready)
                 .onAppear { if runtime.statusState == .working { workingSince = Date() } }
                 .onChange(of: model.restartAsked) { _, _ in
                     // The user asked Claude Code to restart and it couldn't: omux does it, and the
@@ -113,7 +181,9 @@ struct TranscriptPanel: View {
                 .onChange(of: runtime.agentConnected) { _, connected in
                     // Codex went away with a prompt still on its way: again once it's back
                     // from its self-update, else back into the box.
-                    guard !connected, provider == .codex, let text = model.takeUnsent() else { return }
+                    // HQ watches its own delivery even while the view is hidden.
+                    guard store.headquarters?.tab.id != tabID, !connected, provider == .codex,
+                          let text = model.takeUnsent() else { return }
                     if store.isStarting(tabID) {
                         sendNotice = "Codex updated itself; sending again once it's back…"
                         startAndSend(text, agentName: "Codex", echoed: false)
@@ -175,6 +245,8 @@ struct TranscriptPanel: View {
             cards(runtime)
                 .frame(maxWidth: columnWidth)
                 .frame(maxWidth: .infinity)
+                .transition(.opacity)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: runtime.statusState == .blocked)
             if inPane {
                 // The panes share one box under them all; this pane tells it how to write here.
                 Color.clear.frame(height: 0)
@@ -182,6 +254,10 @@ struct TranscriptPanel: View {
                     .onChange(of: provider) { _, _ in routeCompose() }
                     .onDisappear { PaneCompose.shared.remove(tabID) }
             } else {
+                if store.headquarters?.tab.id == tabID {
+                    HQDeliveryBar(id: tabID, provider: provider)
+                        .frame(maxWidth: columnWidth)
+                }
                 ComposeBox(tabID: tabID, name: name, provider: provider, theme: theme, model: model, notice: $sendNotice, send: send, onFocus: select,
                            onQueue: { requeue(action: $0, id: $1) })
                     .frame(maxWidth: columnWidth)
@@ -189,25 +265,61 @@ struct TranscriptPanel: View {
                     .onTapGesture(perform: select)
             }
         }
-        .background(Color(nsColor: theme.background))
+        .background(Persistence.workspaceEnabled ? WorkspaceStyle.background : Color(nsColor: theme.background))
         .onAppear {
-            model.resume()
-            let ids = Set(store.allTabs.map { $0.tab.id })
-            TranscriptModels.shared.prune(keeping: ids)
+            TranscriptModels.shared.show(model)
+            var ids = Set(store.allTabs.map { $0.tab.id })
+            if let hq = store.headquarters { ids.insert(hq.tab.id) }
+            TranscriptModels.shared.prune(keeping: ids, store: store)
             TranscriptPages.shared.prune(keeping: Set(ids.map(\.uuidString)).union(["single"]))
         }
-        .onDisappear { model.pause() }
+        .onDisappear { TranscriptModels.shared.hide(model) }
+        .task(id: store.conversationJump?.id) {
+            guard let jump = store.conversationJump, jump.tab == tabID else { return }
+            await reveal(jump)
+        }
+        .task(id: provider) {
+            if provider == .gemini && store.usesGemini(tabID) && store.gemini[tabID] == nil {
+                store.prepareGemini(tabID)
+            }
+        }
+        .task(id: model.loaded) {
+            if model.loaded, let section = ComposeDrafts.pendingSection.removeValue(forKey: tabID) {
+                showOverview(section, project: projectDirectory)
+            }
+        }
         .task(id: baseDirectory) { hasGit = FileManager.default.fileExists(atPath: (baseDirectory as NSString).appendingPathComponent(".git")) }
         .onChange(of: provider) { _, now in model.switchTo(now) }
         // The conversation moved on, so whatever dialog the terminal showed is over.
         .onChange(of: model.version) { _, _ in TerminalPeek.shared.hideAutomatic(tabID) }
     }
 
+    @MainActor private func reveal(_ jump: ConversationJump) async {
+        defer { if store.conversationJump?.id == jump.id { store.conversationJump = nil } }
+        var blockID: Int?
+        var version = -1
+        for _ in 0..<60 {
+            // Let the page finish restoring its own position first.
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, store.selectedTabID == tabID, store.conversationJump?.id == jump.id else { return }
+            guard model.loaded, let page = TranscriptPages.shared.page(for: slot), page.session == tabID, page.loaded else { continue }
+            if version != model.version {
+                version = model.version
+                blockID = jump.block(in: model.blocks)
+            }
+            guard let blockID else { continue }
+            let script = "omux.reveal(\(blockID), '\(tabID.uuidString)')"
+            if let found = try? await page.webView.evaluateJavaScript(script) as? Bool, found { return }
+        }
+        Notices.shared.post("Match outside the loaded messages",
+                           detail: "The matching excerpt is available in Search Conversations.", isError: false)
+    }
+
     // MARK: Header
 
     @ViewBuilder
     private func header(_ runtime: TabRuntime) -> some View {
-        if compact, slot == "single" {
+        if compact, slot == "single" || Persistence.workspaceEnabled {
             // The window's own header carries the readout for the one session it shows.
         } else if compact {
             HStack(spacing: 10) {
@@ -259,12 +371,23 @@ struct TranscriptPanel: View {
     @ViewBuilder
     private func cards(_ runtime: TabRuntime) -> some View {
         let pending = model.pendingTool
-        if provider == .claude, runtime.statusState == .blocked, let pending, pending.name == "ExitPlanMode", let plan = pending.new {
+        if provider == .gemini, let session = store.gemini[tabID] {
+            GeminiStatusCard(session: session, tabID: tabID, pending: pending)
+        } else if provider == .claude, runtime.statusState == .blocked, let pending, pending.name == "ExitPlanMode", let plan = pending.new {
             PlanCard(tabID: tabID, plan: plan)
-        } else if provider == .claude, runtime.statusState == .blocked, let pending, pending.name == "AskUserQuestion", !pending.questions.isEmpty {
-            QuestionCard(tabID: tabID, questions: pending.questions)
+        } else if provider == .claude, runtime.statusState == .blocked,
+                  runtime.awaitsQuestion || pending?.name == "AskUserQuestion" && !runtime.awaitsPermission {
+            ClaudeQuestion(model: model)
         } else if runtime.awaitsPermission || codex.approval(for: tabID) != nil {
-            PermissionCard(tabID: tabID, provider: provider, pending: pending)
+            PermissionButtons(tabID: tabID, presentation: .expanded, pending: pending)
+        } else if provider == .codex, let input = codex.question(for: tabID) {
+            CodexQuestionCard(input: input, tabID: tabID, source: codex.source(of: input, in: tabID)).id(input.id)
+        } else if provider == .codex, runtime.statusState == .blocked {
+            // Non-approval prompts without a structured question.
+            Button { TerminalPeek.shared.show(tabID, store: store) } label: {
+                Label(runtime.statusDetail ?? "Codex needs input", systemImage: "terminal")
+                    .font(.system(size: 12)).lineLimit(2)
+            }.buttonStyle(.plain).help("Inspect original prompt").padding(.vertical, 4)
         } else if provider == .claude, !runtime.exited, runtime.busy {
             // Starting only once a prompt was sent and waits for it: a stopped session's shell
             // is no start, whatever its screen shows.
@@ -277,7 +400,16 @@ struct TranscriptPanel: View {
     /// Everything but the blocks, which travel separately so a status tick doesn't resend them.
     private struct Envelope: Encodable {
         struct Status: Encodable { var state: String; var detail: String?; var since: Int?; var workedFor: String?; var live: String?; var queueEditable = false }
-        struct Agent: Encodable { var id: String; var description: String; var activity: String; var elapsed: String; var finished: Bool; var blocked: Bool }
+        struct Agent: Encodable {
+            var id: String
+            var description: String
+            var activity: String
+            var elapsed: String
+            var finished: Bool
+            var blocked: Bool
+            var codex = false
+            var gemini = false
+        }
         struct Summary: Encodable { var started: Int?; var turns: Int; var files: Int; var branch: String?; var tokensOut: Int }
         var name: String
         var summary: Summary?
@@ -303,16 +435,21 @@ struct TranscriptPanel: View {
                     worked = SessionTranscript.duration(end.timeIntervalSince(start))
                 }
                 status = .init(state: "done", workedFor: worked, live: liveText)
-            case .blocked where !runtime.awaitsPermission && model.pendingTool.map({ !["ExitPlanMode", "AskUserQuestion"].contains($0.name) }) ?? true:
+            case .blocked where runtime.awaitsQuestion:
+                status = .init(state: "blocked")
+            case .blocked where provider != .codex && !runtime.awaitsPermission && model.pendingTool.map({ !["ExitPlanMode", "AskUserQuestion"].contains($0.name) }) ?? true:
                 status = .init(state: "blocked", detail: runtime.statusDetail ?? runtime.statusKind)
             case .error:
                 status = .init(state: "error", detail: runtime.statusDetail)
+            case .idle where runtime.statusKind == "interrupted" && !model.endsWithInterruption:
+                status = .init(state: "interrupted")
             default:
                 if runtime.exited, !model.blocks.isEmpty { status = .init(state: "stopped") }
             }
         }
-        let live = (agents.agents[tabID] ?? []).map {
-            Envelope.Agent(id: $0.id, description: $0.description, activity: $0.shortActivity, elapsed: $0.elapsedText, finished: $0.finished, blocked: $0.blocked)
+        let live = agents.list(tabID, provider).map {
+            Envelope.Agent(id: $0.id, description: $0.name, activity: $0.label, elapsed: $0.elapsed,
+                           finished: $0.finished, blocked: $0.blocked, codex: provider == .codex, gemini: provider == .gemini)
         }
         var summary: Envelope.Summary?
         if model.promptCount >= 1 {
@@ -328,12 +465,16 @@ struct TranscriptPanel: View {
 
     /// A click or focus in this pane makes it the selected session, so its border lights up.
     private func select() {
-        if store.selectedTabID != tabID { store.selectedTabID = tabID }
+        if store.foregroundSessionID != tabID { store.showConversation(tabID) }
     }
 
     /// The page's own column: Settings › Appearance › Transcript › Width.
     private var columnWidth: CGFloat {
-        switch transcriptWidth { case "wide": 900; case "narrow": 700; default: .infinity }
+        switch transcriptWidth {
+        case "wide": 900
+        case "narrow": 700
+        default: Persistence.workspaceEnabled && inspector.layout.focus && transcriptLayout == "cards" ? 850 : .infinity
+        }
     }
 
     /// One of several panes on screen, as opposed to the one session the window shows.
@@ -383,6 +524,41 @@ struct TranscriptPanel: View {
 
     private func handle(_ message: [String: Any]) {
         switch message["type"] as? String {
+        case "reuse", "reviewTurn", "saveReply":
+            guard Persistence.workspaceEnabled, let id = message["id"] as? Int,
+                  message["session"] as? String == tabID.uuidString,
+                  model.blocks.indices.contains(id), let group = store.group(containing: tabID) else { return }
+            let block = model.blocks[id]
+            if store.headquarters?.tab.id == tabID {
+                if message["type"] as? String == "reuse", block.kind == .user {
+                    PromptShelf.shared.reuse(block.text, in: tabID)
+                } else { sendNotice = "Open a project to review changes or save notes." }
+                return
+            }
+            select()
+            RailState.shared.noteSelection(in: store)
+            inspector.select(group.id)
+            switch message["type"] as? String {
+            case "reuse" where block.kind == .user:
+                PromptShelf.shared.reuse(block.text, in: tabID)
+            case "reviewTurn":
+                guard let turn = TurnReview(tabID: tabID, startingAt: id, blocks: model.blocks) else { return }
+                store.showPanel(.changes)
+                inspector.turn = turn
+            case "saveReply" where block.kind == .assistant:
+                store.showPanel(.notes)
+                Task { @MainActor in
+                    guard let document = await NotesDocument.readyPage(for: group), !document.changedOnDisk else {
+                        Notices.shared.post("Couldn't add the reply", detail: "Check the project's Notes file and resolve any outside edits first.", isError: true)
+                        return
+                    }
+                    document.appendReply(block.text)
+                    if document.savedOnDisk {
+                        Notices.shared.post("Added to project notes", detail: group.name, isError: false)
+                    }
+                }
+            default: break
+            }
         case "changes":
             store.showPanel(.changes)
         case "path":
@@ -395,7 +571,8 @@ struct TranscriptPanel: View {
             }
             if let path = locate(raw) { store.preview(path) } else { sendNotice = "Couldn't find \(raw) in this project." }
         case "agent":
-            if let id = message["id"] as? String, let agent = agents.agents[tabID]?.first(where: { $0.id == id }) {
+            guard let id = message["id"] as? String, message["session"] as? String == tabID.uuidString else { return }
+            if let agent = agents.list(tabID, provider).first(where: { $0.id == id }) {
                 store.openAgentTranscript(agent, in: tabID)
             }
         // The page draws what agents and tools wrote, so what it asks for is checked against
@@ -406,7 +583,7 @@ struct TranscriptPanel: View {
         case "manage":
             // The real command, which opens the agent's dialog on the terminal: the one an
             // overview on the page carries, and no other.
-            if let command = message["command"] as? String, command.hasPrefix("/"), !command.contains(" "),
+            if provider != .gemini, let command = message["command"] as? String, command.hasPrefix("/"), !command.contains(" "),
                model.blocks.contains(where: { $0.info?.command == command }),
                store.sendText(command, to: tabID, submit: true) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { TerminalPeek.shared.show(tabID, store: store, automatic: true) }
@@ -414,12 +591,13 @@ struct TranscriptPanel: View {
         case "config":
             configure(message)
         case "rendered":
+            guard message["session"] as? String == tabID.uuidString else { return }
             pageReady = true
         case "queue":
             if let action = message["action"] as? String, let id = message["id"] as? Int { requeue(action: action, id: id) }
         case "interrupt":
             // Escape with the conversation focused: stop the agent, as the stop button does.
-            if isAgent, store.runtime[tabID]?.statusState == .working { store.sendKeys("\u{1b}", to: tabID) }
+            if isAgent { store.interruptTurn(tabID) }
         case "quote":
             if let text = message["text"] as? String {
                 let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
@@ -443,12 +621,19 @@ struct TranscriptPanel: View {
             openSettings()
             return
         }
+        guard let group = store.group(containing: tabID), !group.isRemote else { return }
+        if action == "gemini-cli" {
+            if provider == .gemini { store.openGeminiCLI(for: tabID) }
+            return
+        }
+        guard (shown.actionID == "gemini-cli") == (provider == .gemini) else { return }
+        if shown.kind == "mcp", (shown.form == "codex-mcp") != (provider == .codex) { return }
         let fields = message["fields"] as? [String: String] ?? [:]
         let name = (fields["name"] ?? message["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         let arg = message["arg"] as? String ?? ""
         let project = projectDirectory
         let scopes: Set<String> = ["user", "local", "project"]
-        let tool = provider == .codex ? "codex" : "claude"
+        let tool = provider.isAgent ? provider.command : "claude"
         var kind = "mcp"
         var work: (() async -> (Bool, String))?
         switch action {
@@ -457,11 +642,26 @@ struct TranscriptPanel: View {
             let target = (fields["target"] ?? "").trimmingCharacters(in: .whitespaces)
             let scope = scopes.contains(fields["scope"] ?? "") ? fields["scope"]! : "user"
             guard AgentConfig.validName(name), !target.isEmpty, ["stdio", "http", "sse"].contains(transport) else {
-                model.note("Add server: a name of letters, digits, dots and dashes, and a command or URL, are needed"); return
+                model.note("Enter a command or URL and a server name beginning with a letter, digit or underscore."); return
+            }
+            let words: [String]
+            let preview: String
+            if transport == "stdio" {
+                guard let parsed = AgentConfig.mcpCommand(target) else {
+                    model.note("Check the command and its quotes. Use literal arguments without variable references."); return
+                }
+                words = parsed
+                preview = AgentConfig.mcpCommandPreview(words)
+            } else {
+                guard MCPImportPlan.validAddress(target) else {
+                    model.note("Enter an HTTP or HTTPS address without embedded credentials or variable references."); return
+                }
+                words = [target]
+                preview = target
             }
             // Asked in omux's own window, which the page can't draw on or click: a server is a
             // command that runs every time the agent starts, so nothing on the page adds one alone.
-            let question = Self.addServerQuestion(name: name, transport: transport, target: target, scope: scope, agent: tool == "codex" ? "Codex" : "Claude Code")
+            let question = Self.addServerQuestion(name: name, transport: transport, target: preview, scope: scope, agent: provider.label)
             let alert = NSAlert()
             alert.messageText = question.title
             alert.informativeText = question.detail
@@ -470,17 +670,19 @@ struct TranscriptPanel: View {
             // Return doesn't add it: the choice has to be made.
             alert.buttons.first?.keyEquivalent = ""
             guard alert.runModal() == .alertFirstButtonReturn else { return }
-            let words = target.split(separator: " ").map(String.init)
-            if tool == "codex" {
-                work = { await AgentConfig.run(transport == "stdio" ? ["mcp", "add", name, "--"] + words : ["mcp", "add", name, "--url", target], tool: "codex") }
+            if tool == "gemini" {
+                let targetArgs = transport == "stdio" ? [words[0], "--"] + words.dropFirst() : [target]
+                work = { await AgentConfig.run(["mcp", "add", "-s", scope, "-t", transport, name] + targetArgs, tool: tool, project: project) }
+            } else if tool == "codex" {
+                work = { await AgentConfig.run(transport == "stdio" ? ["mcp", "add", name, "--"] + words : ["mcp", "add", name, "--url", target], tool: "codex", project: project) }
             } else if transport == "stdio" {
-                work = { await AgentConfig.run(["mcp", "add", "-s", scope, "-t", "stdio", name, "--"] + words) }
+                work = { await AgentConfig.run(["mcp", "add", "-s", scope, "-t", "stdio", name, "--"] + words, project: project) }
             } else {
-                work = { await AgentConfig.run(["mcp", "add", "-s", scope, "-t", transport, name, target]) }
+                work = { await AgentConfig.run(["mcp", "add", "-s", scope, "-t", transport, name, target], project: project) }
             }
         case "mcp-remove":
             guard AgentConfig.validName(name), scopes.contains(arg) else { return }
-            work = { await AgentConfig.run(tool == "codex" ? ["mcp", "remove", name] : ["mcp", "remove", "-s", arg, name], tool: tool) }
+            work = { await AgentConfig.run(tool == "codex" ? ["mcp", "remove", name] : ["mcp", "remove", "-s", arg, name], tool: tool, project: project) }
         case "mcp-login", "mcp-reconnect":
             guard Self.validServerName(name) else { return }
             let option = action == "mcp-login" ? "Authenticate" : "Reconnect"
@@ -498,43 +700,35 @@ struct TranscriptPanel: View {
             }
             // No running session: the CLI signs in, in a terminal of its own, and sessions started afterwards connect.
             model.note("Signing in to \(name): finish in the browser. Sessions started afterwards will be connected.")
-            work = { await AgentConfig.run(["mcp", "login", name], tool: tool, pty: true) }
+            work = { await AgentConfig.run(["mcp", "login", name], tool: tool, pty: true, project: project) }
         case "mcp-logout":
             guard AgentConfig.validName(name) else { return }
-            work = { await AgentConfig.run(["mcp", "logout", name], tool: tool) }
+            work = { await AgentConfig.run(["mcp", "logout", name], tool: tool, project: project) }
         case "mcp-import":
-            // Claude Code's user servers added to Codex one by one: stdio ones with their command,
-            // env and args; HTTP ones by URL. Headers can't be carried over, so those are named.
             guard tool == "codex" else { return }
-            let servers = AgentConfig.claudeUserServers()
-            model.note("Adding \(servers.count) server\(servers.count == 1 ? "" : "s") to Codex…")
+            let plan = MCPImportPlan(AgentConfig.claudeUserServers())
+            guard Self.confirmImport(plan) else { return }
+            model.note("Adding \(plan.entries.count) server\(plan.entries.count == 1 ? "" : "s") to Codex…")
             work = {
-                var added: [String] = [], skipped: [String] = [], failed: [String] = []
-                for (name, server) in servers where AgentConfig.validName(name) {
-                    var arguments = ["mcp", "add", name]
-                    if let url = server["url"] as? String {
-                        if let headers = server["headers"] as? [String: Any], !headers.isEmpty { skipped.append(name); continue }
-                        arguments += ["--url", url]
-                    } else if let command = server["command"] as? String {
-                        for (key, value) in server["env"] as? [String: String] ?? [:] { arguments += ["--env", "\(key)=\(value)"] }
-                        arguments += ["--"] + [command] + (server["args"] as? [String] ?? [])
-                    } else { skipped.append(name); continue }
-                    let (ok, _) = await AgentConfig.run(arguments, tool: "codex", timeout: 30)
-                    if ok { added.append(name) } else { failed.append(name) }
+                var failed = [String]()
+                for entry in plan.entries {
+                    let (ok, _) = await AgentConfig.run(entry.arguments, tool: "codex", timeout: 30, project: project)
+                    if !ok { failed.append(entry.name) }
                 }
-                var parts = ["Added \(added.count) to Codex"]
-                if !skipped.isEmpty { parts.append("skipped \(skipped.joined(separator: ", ")) (custom headers; add by hand)") }
+                var parts = ["Added \(plan.entries.count - failed.count) to Codex"]
+                if !plan.skipped.isEmpty { parts.append("skipped \(plan.skipped.count)") }
                 if !failed.isEmpty { parts.append("failed: \(failed.joined(separator: ", "))") }
                 return (failed.isEmpty, parts.joined(separator: " · ") + ". Codex sessions started afterwards get them.")
             }
         case "plugin-enable", "plugin-disable", "plugin-uninstall":
+            guard tool == "claude" else { return }
             kind = "plugins"
             let parts = arg.split(separator: "|", maxSplits: 1).map(String.init)
             let id = parts.first ?? ""
             let scope = parts.count > 1 && scopes.contains(parts[1]) ? parts[1] : "user"
             guard id.range(of: #"^[\w.-]+@[\w.-]+$"#, options: .regularExpression) != nil else { return }
             let verb = String(action.dropFirst("plugin-".count))
-            work = { await AgentConfig.run(["plugin", verb, "-s", scope, id]) }
+            work = { await AgentConfig.run(["plugin", verb, "-s", scope, id], project: project) }
         case "perm-add":
             kind = "permissions"
             let rule = (fields["rule"] ?? "").trimmingCharacters(in: .whitespaces)
@@ -567,10 +761,32 @@ struct TranscriptPanel: View {
         }
     }
 
+    static func confirmImport(_ plan: MCPImportPlan, present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
+        let alert = NSAlert()
+        let count = plan.entries.count
+        alert.messageText = count == 0 ? "No servers to copy" : "Copy \(count) MCP server\(count == 1 ? "" : "s") to Codex?"
+        alert.informativeText = count == 0 ? "Configure skipped servers directly in Codex." :
+            "Codex can run these commands or connect to these addresses in all your projects. Check each one before copying."
+        if !plan.review.isEmpty {
+            let scroll = NSTextView.scrollableTextView()
+            scroll.frame = NSRect(x: 0, y: 0, width: 440, height: 200)
+            guard let text = scroll.documentView as? NSTextView else { return false }
+            text.isEditable = false
+            text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            text.textContainerInset = NSSize(width: 6, height: 6)
+            text.string = plan.review
+            alert.accessoryView = scroll
+        }
+        if count > 0 { alert.addButton(withTitle: count == 1 ? "Copy Server" : "Copy Servers") }
+        alert.addButton(withTitle: count == 0 ? "OK" : "Cancel")
+        if count > 0 { alert.buttons.first?.keyEquivalent = "" }
+        return present(alert) == .alertFirstButtonReturn && count > 0
+    }
+
     /// What is asked before an MCP server is added: the command or address in full, as it will
     /// be stored, so what is agreed to is what runs.
     static func addServerQuestion(name: String, transport: String, target: String, scope: String, agent: String) -> (title: String, detail: String) {
-        let place = ["user": "for all your projects", "local": "for this project, on this Mac only", "project": "in this project's .mcp.json, shared with the project"][scope] ?? "for all your projects"
+        let place = ["user": "for all your projects", "local": "for this project, on this Mac only", "project": agent == "Gemini" ? "in this project's .gemini/settings.json" : "in this project's .mcp.json, shared with the project"][scope] ?? "for all your projects"
         if transport == "stdio" {
             return ("Add the MCP server “\(name)”?",
                     "\(agent) will run this command each time it starts, \(place):\n\n\(target)\n\nOnly add a command you know.")
@@ -586,9 +802,18 @@ struct TranscriptPanel: View {
     /// isn't there, or a row it doesn't have.
     static func offers(_ overview: AgentConfig.Overview, action: String, message: [String: Any]) -> Bool {
         switch action {
-        case "mcp-add": return overview.form == "mcp"
+        case "mcp-add":
+            if overview.form == "gemini-mcp" {
+                guard let fields = message["fields"] as? [String: String] else { return false }
+                return ["user", "project"].contains(fields["scope"] ?? "") && ["stdio", "http", "sse"].contains(fields["transport"] ?? "")
+            }
+            if overview.form == "codex-mcp" {
+                guard let fields = message["fields"] as? [String: String] else { return false }
+                return fields["scope"] == "user" && ["stdio", "http"].contains(fields["transport"] ?? "")
+            }
+            return overview.form == "mcp"
         case "perm-add": return overview.form == "permission"
-        case "machines-open", "mcp-import": return overview.actionID == action
+        case "machines-open", "mcp-import", "gemini-cli": return overview.actionID == action
         default: break
         }
         // A row's button: "mcp-remove" is "remove" on a row of the servers' overview.
@@ -638,15 +863,16 @@ struct TranscriptPanel: View {
     }
 
     private func refresh(_ kind: String, block: Int, project: String) {
-        let agent: SessionProvider = provider == .codex ? .codex : .claude
-        Task.detached(priority: .userInitiated) {
-            guard var overview = AgentConfig.overview(for: kind, project: project, provider: agent) else { return }
-            if kind == "mcp", agent == .claude { overview.summary = "Checking connections… " + overview.summary }
-            await MainActor.run { model.update(info: block, with: overview) }
-            if kind == "mcp", agent == .claude {
-                let live = AgentConfig.mcp(project: project, health: await AgentConfig.mcpHealth())
-                await MainActor.run { model.update(info: block, with: live) }
-            }
+        showOverview(kind, project: project, replacing: block)
+    }
+
+    private func showOverview(_ kind: String, project: String, replacing block: Int? = nil) {
+        guard store.group(containing: tabID)?.isRemote != true else { return }
+        let agent: SessionProvider = provider.isAgent ? provider : .claude
+        Task { @MainActor in
+            guard let overview = await HarnessCatalog.load(kind, project: project, provider: agent, tab: tabID),
+                  store.tab(tabID) != nil, model.provider == agent || provider == .shell else { return }
+            model.presentTools(overview, project: project, replacing: block)
         }
     }
 
@@ -725,7 +951,7 @@ struct TranscriptPanel: View {
     }
 
     private var projectDirectory: String {
-        store.tab(tabID)?.directory.map { ($0 as NSString).expandingTildeInPath } ?? store.runtime[tabID]?.cwd ?? NSHomeDirectory()
+        store.configurationFolder(tabID)
     }
 
     /// The file a path in the conversation means. A full path is taken as it is. A partial one,
@@ -808,29 +1034,52 @@ struct TranscriptPanel: View {
         return true
     }
 
-    private func send(_ text: String) {
+    private func send(_ text: String, advance: Bool = false) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        if provider == .codex, store.inputDialogOpen(tabID) {
+            sendNotice = "Answer Codex first, then send your draft."
+            return
+        }
         if machineCommand(text) { return }
+        if provider == .gemini, store.usesGemini(tabID) {
+            if let section = AgentSection.command(text) {
+                sendNotice = nil
+                clearDraft()
+                showOverview(section.rawValue, project: projectDirectory)
+                return
+            }
+            if text == "/auth" { clearDraft(); store.openGeminiCLI(for: tabID); return }
+            guard let session = store.gemini[tabID], session.ready else {
+                store.prepareGemini(tabID)
+                sendNotice = "Connect to Gemini, then send your draft."
+                return
+            }
+            guard session.send(text) else { sendNotice = "Wait for Gemini to finish before sending this draft."; return }
+            sendNotice = nil
+            clearDraft()
+            if advance { store.advanceAfterSending(from: tabID) }
+            return
+        }
         // Overviews omux can draw from the agent's files, instead of the terminal's dialog.
         // Not for a session on another machine: the files that count are there, and the
         // agent's own dialog reads those.
         if provider != .custom, text.hasPrefix("/"), !text.contains(" "), store.group(containing: tabID)?.isRemote != true,
+           !(provider == .codex && ["/status", "/version", "/account"].contains(text)),
            AgentConfig.hasOverview(for: String(text.dropFirst())) {
-            let command = String(text.dropFirst())
-            let project = projectDirectory
-            let agent: SessionProvider = provider == .codex ? .codex : .claude
             sendNotice = nil
             ComposeDrafts.text[tabID] = ""
             ComposeDrafts.version += 1
-            Task.detached(priority: .userInitiated) {
-                guard var overview = AgentConfig.overview(for: command, project: project, provider: agent) else { return }
-                if command == "mcp", agent == .claude { overview.summary = "Checking connections… " + overview.summary }
-                let id = await MainActor.run { model.show(overview) }
-                // The live state takes a few seconds: the CLI connects to each server.
-                if command == "mcp", agent == .claude {
-                    let live = AgentConfig.mcp(project: project, health: await AgentConfig.mcpHealth())
-                    await MainActor.run { model.update(info: id, with: live) }
+            showOverview(String(text.dropFirst()), project: projectDirectory)
+            return
+        }
+        if store.headquarters?.tab.id == tabID, provider == .codex || provider == .claude {
+            sendNotice = nil
+            store.hqDelivery.send(text, id: tabID, store: store, model: model) {
+                sent(text)
+                if advance && !text.hasPrefix("/") { store.advanceAfterSending(from: tabID) }
+                if Self.opensDialog(text, provider: provider) {
+                    TerminalPeek.shared.show(tabID, store: store, automatic: true)
                 }
             }
             return
@@ -853,6 +1102,7 @@ struct TranscriptPanel: View {
             Timing.mark("send", tabID)
             if store.sendText(text, to: tabID, submit: true) {
                 sent(text)
+                if advance && !text.hasPrefix("/") { store.advanceAfterSending(from: tabID) }
                 if Self.opensDialog(text, provider: provider) {
                     // The command draws on the terminal, not in the transcript: show it.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { TerminalPeek.shared.show(tabID, store: store, automatic: true) }
@@ -868,14 +1118,14 @@ struct TranscriptPanel: View {
         if isAgent { model.echo(text, queued: !starting.isEmpty) }
         model.remember(text)
         clearDraft()
-        startAndSend(text, agentName: agentName, echoed: isAgent)
+        startAndSend(text, agentName: agentName, echoed: isAgent, advance: advance && !text.hasPrefix("/"))
     }
 
     /// Starts the agent (a no-op while it's already starting) and types the prompt once its
     /// input box is up. An agent that comes and went first is started again when Codex asked
     /// for that after updating itself; otherwise the prompt stays for the user.
-    private func startAndSend(_ text: String, agentName: String, echoed: Bool) {
-        starting.append((text, echoed))
+    private func startAndSend(_ text: String, agentName: String, echoed: Bool, advance: Bool = false) {
+        starting.append((text, echoed, advance))
         // A wait is already on; it sends this too, after what came before it.
         guard starting.count == 1 else { return }
         store.start(tabID)
@@ -901,6 +1151,11 @@ struct TranscriptPanel: View {
                 // on its own after updating itself, and would take the text with it. Its box
                 // on the screen is the sure sign it's up. Claude Code reports its status as
                 // soon as it's ready; typed at before that, it has been seen to stop reporting.
+                if rt.provider == .codex, Store.showsChoice(store.screenLines(tabID)) {
+                    sawAgent = true
+                    sendNotice = "Codex asks something first. Answer it in the terminal; your message follows."
+                    continue
+                }
                 let composer = rt.provider == .codex && !store.isStarting(tabID) && store.composerVisible(tabID)
                 // A resumed Claude Code sometimes never reports: its prompt box, steady on the
                 // screen for five seconds, is then taken as the sign it is up.
@@ -915,13 +1170,18 @@ struct TranscriptPanel: View {
                             try? await Task.sleep(for: .seconds(2.5))
                             // The last one still sits in the box: its Return was lost to the
                             // TUI's start-up. Again, or the next would be typed onto it.
-                            if Store.inputHolds(Store.inputHead(of: starting[index - 1].text), in: store.screenLines(tabID)) {
+                            if !store.inputDialogOpen(tabID), Store.inputHolds(Store.inputHead(of: starting[index - 1].text), in: store.screenLines(tabID)) {
                                 store.sendKeys("\r", to: tabID)
                                 try? await Task.sleep(for: .seconds(1))
                             }
                         }
+                        while store.inputDialogOpen(tabID) {
+                            guard !Task.isCancelled, store.runtime[tabID]?.exited == false else { return }
+                            try? await Task.sleep(for: .milliseconds(250))
+                        }
                         guard store.sendText(queued.text, to: tabID, submit: true) else { continue }
                         if queued.echoed { sendNotice = nil } else { sent(queued.text) }
+                        if queued.advance { store.advanceAfterSending(from: tabID) }
                     }
                     return
                 }
@@ -1012,6 +1272,7 @@ struct TranscriptPanel: View {
     private func clearDraft() {
         ComposeDrafts.text[tabID] = ""
         ComposeDrafts.attachments[tabID] = nil
+        PromptShelf.shared.clear(tabID)
         ComposeDrafts.version += 1
         ComposeDrafts.save()
     }
@@ -1089,7 +1350,7 @@ struct SessionReadout: View {
     var body: some View {
         HStack(spacing: 9) {
             if let name = model.lastModel {
-                Text(TranscriptPanel.shortModel(name)).foregroundStyle(.secondary)
+                Text(TranscriptPanel.shortModel(name)).foregroundStyle(.secondary).lineLimit(1)
             }
             if let used = model.lastContext {
                 let window = TranscriptPanel.contextWindow(model: model.lastModel, provider: model.provider, used: used)
@@ -1106,6 +1367,7 @@ struct SessionReadout: View {
                     Text(window.map { "\(TranscriptPanel.tokens(used)) of \(TranscriptPanel.tokens($0))" } ?? "\(TranscriptPanel.tokens(used)) context")
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
+                        .lineLimit(1)
                 }
                 .help(help(used: used, window: window))
             }

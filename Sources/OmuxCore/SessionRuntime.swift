@@ -34,7 +34,7 @@ public struct TabRuntime: Equatable {
         self.statusDetail = statusDetail; self.statusKind = statusKind; self.statusChildren = statusChildren
     }
 
-    public enum StatusState: String { case idle, working, done, blocked, error }
+    public enum StatusState: String, Sendable { case idle, working, done, blocked, error }
 
     /// The state without what changes many times a turn: the status wording, the subagent
     /// records, the window title and the time of the last sign of life. Two states equal in this
@@ -45,7 +45,7 @@ public struct TabRuntime: Equatable {
         return copy
     }
 
-    public struct StatusChild: Equatable {
+    public struct StatusChild: Equatable, Sendable {
         public let id: String
         public let state: StatusState?
         public let kind: String?
@@ -61,18 +61,34 @@ public struct TabRuntime: Equatable {
     /// yes; a tool prompt's message reads "approve <Tool>: …", or just "permission prompt" when
     /// it has no description for the call, as with some long Bash commands.
     public var awaitsPermission: Bool {
-        guard statusState == .blocked, statusKind == "permission" else { return false }
-        guard provider != .codex, let message = statusDetail else { return true }
+        guard statusState == .blocked else { return false }
+        if provider == .codex, statusKind == "approval" { return true }
+        guard statusKind == "permission" else { return false }
+        guard provider != .codex, provider != .gemini, let message = statusDetail else { return true }
+        if message.hasPrefix("approve AskUserQuestion:") || message.hasPrefix("approve ExitPlanMode:") { return false }
         return message == "permission prompt" || message.range(of: #"^approve [\w-]+: "#, options: .regularExpression) != nil
+    }
+
+    /// Before its first text chunk, Claude can acknowledge Escape with just
+    /// an idle status. Wait for that acknowledgement and retain it across
+    /// repeated idle reports. A real completion or error always wins.
+    public func reportedKind(_ kind: String?, for state: StatusState?) -> String? {
+        guard provider == .claude, kind == nil else { return kind }
+        if state == .working, statusKind == "interrupting" { return "interrupting" }
+        if state == .idle, statusKind == "interrupting" || statusKind == "interrupted" { return "interrupted" }
+        return kind
     }
 
     public func statusLine(showFolder: Bool = true) -> String? {
         if let s = statusState {
             switch s {
+            // The Claude hook describes the first question, even on later pages.
+            case .blocked where provider == .claude && statusKind == "question": return "Waiting for your answer"
             case .blocked: return (statusDetail ?? statusKind).map { "Needs you · \($0)" } ?? "Needs you"
             case .working: return statusDetail.map { "Working · \($0)" } ?? "Working…"
             case .done: return "Done"
             case .error: return statusDetail.map { "Error · \($0)" } ?? "Error"
+            case .idle where statusKind == "interrupted": return "Interrupted"
             case .idle: break
             }
         }

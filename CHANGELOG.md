@@ -12,6 +12,77 @@ All notable changes to omux are listed here. Versions follow [Semantic Versionin
 - **A sidebar redraw no longer walks the process table.** The cache note asked where the session's conversation is on every draw, which means a full process listing, though the reading behind it is taken once every 30 seconds. The look now happens only when a reading is due.
 - **A session follows the conversation it is actually on.** A /clear, "Start a new conversation" at Claude Code's cold-resume question, or a `claude --continue` typed into the shell leaves the terminal on a new conversation. The session stayed pinned to the old one, so the sidebar measured the conversation left behind, restarting the session went back to it instead of the one you had been talking to, and picking the old one out of Open Recent Conversation jumped to a session showing something else. The conversation left behind keeps its transcript and stays in the list.
 
+## [0.13.2] - 2026-12-22
+
+Coordinate your local projects from one conversation in **HQ**, and open a project’s **Home** to see what needs you. This release also closes four security issues, so update when you can.
+
+### Security
+- **Clipboard.** Programs in a session, on another machine too, can no longer read your clipboard through the terminal.
+- **Opening a folder.** Looking at a project's changes no longer runs commands named in that folder's own Git settings, filters or hooks. Commits, merges and new worktrees still run your hooks.
+- **Links in the terminal.** ⌘-click opens web addresses, mail addresses and file previews only. A link can no longer start a script or another app.
+- **Files sent to another machine.** Pasted images and attachments are readable only by your account there.
+
+### Added
+- **HQ.** Ask Claude Code, Codex or Gemini about several local projects at once and have it hand tasks to their sessions. Every project starts **Off**. Choose **Read** or **Control** for the ones you want to share. Prompts to sessions with automatic approvals or full access wait for you to allow them.
+- **Project Home.** See pending decisions, tasks that are ready to start, sessions to continue and unchecked items from your notes.
+- **Project Activity.** Estimated active time, sessions, reported tokens by agent and a year of daily activity, read from the histories on your Mac.
+- **Remove a workflow** from the list menu on Board or Canvas. Files in the project stay on disk.
+
+### Improved
+- **Permission requests.** Conversations, Inbox and the sidebar’s **Review** button show the choices the agent offers for that request, with their scope.
+- **Project navigation.** Selecting a project reopens its last active session. Choose which tabs appear under each project’s name. **Agents** is now inside Workspace.
+- **Shared MCP.** omux verifies saved server settings with a key in your Keychain. If the file is unsigned or was changed outside omux, shared servers stay off until you review them in Settings.
+
+### Changed
+- Uncommitted work inside a Git submodule no longer shows in Changes. A submodule that moved to another commit still does.
+
+### Fixed
+- **Long prompts.** Typing and moving the cursor stay responsive in long text, and while an agent is working. Thanks to SoftGrafik (#95, #97).
+- **Right panel.** Dragging its edge is smoother and follows the pointer. Thanks to SoftGrafik (#96).
+- **Panes.** Closing the selected pane selects one that stays. Thanks to Onur Ugur (#92). A session moved to another project leaves its old project’s panes. Thanks to Ersin KOÇ (#91).
+
+## [0.13.1] - 2026-12-21
+
+Answer agent questions in chat or Inbox without losing your draft. When you stop a reply, omux keeps the text you’ve received and shows **Interrupted**.
+
+### Improved
+- **Agent questions.** Answer Codex and Claude Code questions, review your choices and edit earlier answers. Switch between the session and Inbox while you decide. Gemini permission requests use the same layout, with actions within reach in smaller panes.
+- **Permission changes.** Codex shows which permissions apply to the current turn and which will take effect on the next one. Claude Code confirms each mode change in the terminal. Gemini lets you change approval mode once the current reply finishes.
+
+### Fixed
+- **Stuck Sending cards.** In long Codex sessions, a new prompt could push an older one out of the loaded history and leave a duplicate card stuck on **Sending**. Repeated prompts now appear once per submission.
+- **Stopping a reply.** Codex, Claude Code and Gemini show when you interrupt a turn, even before the first word arrives. Stopping also cancels delayed Return keystrokes so a prompt won’t be submitted again by mistake.
+- **Drafts and approvals.** A delayed Return from the composer can no longer answer an open question or approve a tool request. Resolved requests clear from Inbox.
+
+## [0.13.0] - 2026-12-20
+
+Many agents. One workspace.
+
+Run Claude Code, Codex and Gemini side by side on your Mac. Visit **Workspace** to start a session, **Inbox** to see what needs your attention, or **Agents** to follow background work.
+
+### Added
+- **Project workspaces.** Rearrange widgets, pin projects and keep the rail visible with the sidebar closed. Open a project’s Board, Canvas, Notes or Workflows from the same place.
+- **Workflows and templates.** Connect tasks on Canvas, drag cards on the Board and add approval steps. Start with a feature team, marketing campaign or short drama. New plans stay in Backlog until you queue them.
+- **Gemini CLI for local projects.** Choose a model, answer tool requests and reopen Gemini conversations. Install and sign in to the CLI first.
+- **Shared MCP.** Choose which local projects and agents can use each server in Settings. Restart affected sessions to apply changes.
+- **Session navigation.** Hold Control and press Tab to switch sessions. Press ⇧⌘F to search local conversation text. Split panes show which session will receive your next message.
+- **Project notes.** Start typing to create `notes-omux.md` in the project folder. Turn selected notes into a task or plan.
+- **Codex controls.** Change effort, permissions and plan mode from the composer. Resume the latest conversation in a folder directly from a shell.
+
+### Improved
+- Prompt cards expand more smoothly as responses arrive. Review a diff beside its conversation or switch to Focus for reading.
+- Track child agents from a session, a prompt card or the Agents view. The settings search helps you find provider controls.
+- The sidebar, inspector and composer adapt to narrow windows. Files load in the background, and the theme previews fit their tiles.
+
+### Fixed
+- Large images in Codex history and live responses could disconnect the transcript. Gemini also handles large image updates while continuing to receive events.
+- Codex preserves the conversation when it starts a short-lived helper thread. Stopped sessions show their last conversation, and the first message waits for startup questions to be answered.
+- Linux session hosts for Intel and ARM now go through a reconnect and output replay check before packaging.
+
+### Installation
+- Download the DMG for an Apple Silicon Mac running macOS 14 or later. Open it and drag omux to Applications. The ZIP contains the same app.
+- Upgrading keeps the regular omux workspace. The separate omux Beta profile stays independent.
+
 ## [0.12.7] - 2026-11-29
 
 ### Security

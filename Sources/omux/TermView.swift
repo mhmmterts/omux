@@ -8,6 +8,8 @@ enum TermEvent {
     case title(String)
     case directory(String?)
     case exited
+    /// OSC 7502 acknowledges one worktree setup in this specific shell.
+    case setupFinished(UUID, success: Bool)
     /// OSC 7501: the root record's state, kind and message, plus every other record.
     case status(TabRuntime.StatusState?, kind: String?, message: String?, children: [TabRuntime.StatusChild])
     /// ⌘-click on a file path in the output.
@@ -58,10 +60,38 @@ private final class ProcessEvents: LocalProcessTerminalViewDelegate {
     }
 }
 
+/// Stands between the terminal and its view to refuse one thing: a program reading the
+/// clipboard (OSC 52 with "?"). SwiftTerm answers with whatever was last copied, a password
+/// included, to any output that asks, from another machine too, and doesn't let a subclass
+/// override that. Everything else goes on to the view.
+private final class ClipboardGuard: TerminalViewDelegate {
+    weak var view: (any TerminalViewDelegate)?
+
+    func clipboardRead(source: TerminalView) -> Data? { nil }
+
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { view?.sizeChanged(source: source, newCols: newCols, newRows: newRows) }
+    func setTerminalTitle(source: TerminalView, title: String) { view?.setTerminalTitle(source: source, title: title) }
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) { view?.hostCurrentDirectoryUpdate(source: source, directory: directory) }
+    func send(source: TerminalView, data: ArraySlice<UInt8>) { view?.send(source: source, data: data) }
+    func scrolled(source: TerminalView, position: Double) { view?.scrolled(source: source, position: position) }
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) { view?.requestOpenLink(source: source, link: link, params: params) }
+    func bell(source: TerminalView) { view?.bell(source: source) }
+    func clipboardCopy(source: TerminalView, content: Data) { view?.clipboardCopy(source: source, content: content) }
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) { view?.iTermContent(source: source, content: content) }
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) { view?.rangeChanged(source: source, startY: startY, endY: endY) }
+    func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) { view?.programStatusChanged(source: source, records: records) }
+
+    // The newer clipboard protocol (OSC 5522) is off: no capabilities, so nothing to read.
+    func kittyClipboardCapabilities(source: TerminalView) -> KittyClipboardCapabilities { [] }
+}
+
 final class TermView: LocalProcessTerminalView {
     let tabID: UUID
+    /// Invalidate delayed Return keystrokes when a turn is stopped.
+    var interruptGeneration: UInt64 = 0
     var onEvent: ((TermEvent) -> Void)?
     private let events = ProcessEvents()
+    private let clipboardGuard = ClipboardGuard()
     private var oscObservation: TerminalOscObservation?
     /// Bumped after every batch of output the terminal applies, on SwiftTerm's parse thread.
     private let outputCounter = OSAllocatedUnfairLock<UInt64>(initialState: 0)
@@ -78,6 +108,8 @@ final class TermView: LocalProcessTerminalView {
                    options: TerminalOptions(scrollback: 5000))
         events.owner = self
         processDelegate = events
+        clipboardGuard.view = self
+        terminalDelegate = clipboardGuard
         let counter = outputCounter
         setProcessOutputHandler { counter.withLock { $0 &+= 1 } }
         // Option composes the layout's character (⌥Q is "@" on a Turkish layout) and
@@ -97,6 +129,13 @@ final class TermView: LocalProcessTerminalView {
         registerForDraggedTypes([.fileURL, .png, .tiff] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
         // Observed, not handled, so SwiftTerm keeps drawing OSC 9;4 progress itself.
         oscObservation = observeOscEvents { [weak self] event in
+            if event.code == 7502 {
+                let parts = String(decoding: event.payload, as: UTF8.self).split(separator: ":")
+                guard parts.count == 2, let token = UUID(uuidString: String(parts[0])) else { return }
+                let success = parts[1] == "ok"
+                Task { @MainActor in self?.emit(.setupFinished(token, success: success)) }
+                return
+            }
             guard let note = Self.notification(code: event.code, payload: event.payload) else { return }
             Task { @MainActor in self?.emit(.notification(title: note.title, body: note.body)) }
         }
@@ -207,15 +246,21 @@ final class TermView: LocalProcessTerminalView {
         send(txt: "\u{1b}[<\(up ? 64 : 65);\(col);\(row)M")
     }
 
+    /// A decision must come from the live screen, even if the user scrolled up.
+    func permissionLines() -> [String] { screenRows(scrollback: 0) }
+
     /// The last `count` lines on screen (and just above it), without trailing blank lines.
-    /// For the `omux screen` command.
     func lastLines(_ count: Int) -> [String] {
-        guard let snapshot = terminalContentSnapshot(region: .history(maximumScrollbackRows: count)) else { return [] }
+        Array(screenRows(scrollback: count).suffix(count))
+    }
+
+    private func screenRows(scrollback: Int) -> [String] {
+        guard let snapshot = terminalContentSnapshot(region: .history(maximumScrollbackRows: scrollback)) else { return [] }
         var lines = snapshot.rows.map { row in
             String(row.text.reversed().drop { $0 == " " }.reversed())
         }
-        while let last = lines.last, last.isEmpty { lines.removeLast() }
-        return Array(lines.suffix(count))
+        while lines.last == "" { lines.removeLast() }
+        return lines
     }
 
     /// The lines on screen now, including the line a full-screen program is drawing its input
@@ -278,8 +323,9 @@ final class TermView: LocalProcessTerminalView {
     }
 
     /// ⌘-click: file paths go to the preview panel, folders (app bundles too) are shown in
-    /// Finder rather than opened, web addresses go to the session's browser, and everything
-    /// else (mail, other apps' links) goes to the system.
+    /// Finder rather than opened, web addresses go to the session's browser, and mail
+    /// addresses to the mail app. Nothing else opens: output can hide where a link leads, and
+    /// the system would run a script or hand an address to any app that claims its scheme.
     override func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         if let path = Self.filePath(from: link) {
             emit(.openPath(path))
@@ -287,8 +333,10 @@ final class TermView: LocalProcessTerminalView {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
         } else if let url = Self.webURL(from: link) {
             emit(.openLink(url))
+        } else if let url = URL(string: link.trimmingCharacters(in: .whitespaces)), url.scheme?.lowercased() == "mailto" {
+            NSWorkspace.shared.open(url)
         } else {
-            super.requestOpenLink(source: source, link: link, params: params)
+            NSSound.beep()
         }
     }
 
@@ -301,7 +349,8 @@ final class TermView: LocalProcessTerminalView {
 
     nonisolated static func filePath(from link: String, folders: Bool = false) -> String? {
         var raw = link.trimmingCharacters(in: .whitespaces)
-        if raw.hasPrefix("file://"), let url = URL(string: raw) { raw = url.path }
+        // However it is written: "FILE:///x" and "file:/x" are the same file.
+        if let url = URL(string: raw), url.isFileURL { raw = url.path }
         guard raw.hasPrefix("/") || raw.hasPrefix("~") else { return nil }
         // Drop trailing punctuation Claude's prose leaves on paths.
         while let last = raw.last, ".,:;)]}'\"".contains(last) { raw.removeLast() }

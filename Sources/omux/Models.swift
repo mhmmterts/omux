@@ -42,6 +42,8 @@ struct TabItem: Identifiable, Codable, Hashable {
     var claudeSessionID = UUID()
     /// Assigned by Codex, never guessed from the working directory or latest chat.
     var codexThreadID: String?
+    /// The CLI assigns this ID when a Gemini conversation begins.
+    var geminiSessionID: UUID?
     /// Set when the session runs in its own git worktree; `directory` is the worktree.
     var worktree: Worktree?
     /// The name follows the title Claude Code gives the conversation until the session is renamed.
@@ -70,6 +72,7 @@ struct TabItem: Identifiable, Codable, Hashable {
         color = (try? c.decodeIfPresent(TabColor.self, forKey: .color)) ?? .none
         claudeSessionID = try c.decodeIfPresent(UUID.self, forKey: .claudeSessionID) ?? UUID()
         codexThreadID = try c.decodeIfPresent(String.self, forKey: .codexThreadID)
+        geminiSessionID = try? c.decodeIfPresent(UUID.self, forKey: .geminiSessionID)
         worktree = try c.decodeIfPresent(Worktree.self, forKey: .worktree)
         autoName = try c.decodeIfPresent(Bool.self, forKey: .autoName) ?? Self.isDefaultName(name)
         model = try c.decodeIfPresent(String.self, forKey: .model)
@@ -206,19 +209,24 @@ struct LenientList<Element: Decodable>: Decodable {
 
 struct Workspace: Codable {
     var groups: [TabGroup] = []
+    var headquarters: Headquarters?
     var selectedTabID: UUID?
     /// Each project's panes, by project id, when it showed more than one session.
     var layouts: [String: PaneLayout] = [:]
 
-    init(groups: [TabGroup] = [], selectedTabID: UUID? = nil, layouts: [String: PaneLayout] = [:]) {
+    init(groups: [TabGroup] = [], selectedTabID: UUID? = nil, layouts: [String: PaneLayout] = [:], headquarters: Headquarters? = nil) {
         self.groups = groups; self.selectedTabID = selectedTabID; self.layouts = layouts
+        self.headquarters = headquarters
     }
 
-    private enum CodingKeys: String, CodingKey { case groups, selectedTabID, layouts, layout }
+    private enum CodingKeys: String, CodingKey { case groups, selectedTabID, layouts, layout, headquarters }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         groups = try c.decodeIfPresent(LenientList<TabGroup>.self, forKey: .groups)?.elements ?? []
+        if let hq = try? c.decode(Headquarters.self, forKey: .headquarters), hq.valid(in: groups) {
+            headquarters = hq
+        }
         selectedTabID = try? c.decodeIfPresent(UUID.self, forKey: .selectedTabID)
         // Layouts a newer version wrote that can't be read are dropped, not the whole workspace.
         layouts = (try? c.decodeIfPresent([String: PaneLayout].self, forKey: .layouts)) ?? [:]
@@ -232,6 +240,7 @@ struct Workspace: Codable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(groups, forKey: .groups)
+        try c.encodeIfPresent(headquarters, forKey: .headquarters)
         try c.encodeIfPresent(selectedTabID, forKey: .selectedTabID)
         try c.encode(layouts, forKey: .layouts)
     }
@@ -259,14 +268,17 @@ enum Persistence {
             return dir
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        // A beta build (./build.sh --beta) keeps its own workspace next to the release one.
-        let dir = base.appendingPathComponent(Persistence.isBeta ? "omux-beta" : "omux", isDirectory: true)
+        let dir = base.appendingPathComponent(profileDirectoryName, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
 
-    /// Built with `./build.sh --beta`: a separate app, preferences and workspace.
-    static let isBeta = Bundle.main.bundleIdentifier?.hasSuffix(".beta") == true
+    /// Only the side-by-side app has a separate workspace and preferences.
+    static let usesBetaProfile = Bundle.main.bundleIdentifier?.hasSuffix(".beta") == true
+    static let profileDirectoryName = usesBetaProfile ? "omux-beta" : "omux"
+
+    /// Both app profiles use the workspace. Keep the previous layout available to diagnostic builds.
+    static let workspaceEnabled = Bundle.main.object(forInfoDictionaryKey: "OmuxWorkspaceEnabled") as? Bool ?? true
 
     static func workspaceURL(in dir: URL) -> URL { dir.appendingPathComponent("workspace.json") }
     static func backupURL(in dir: URL) -> URL { dir.appendingPathComponent("workspace.json.bak") }

@@ -62,7 +62,7 @@ nav a:hover, .mast-git:hover { color: var(--text) }
 .hero { overflow: clip }
 .hero-text { position: relative; z-index: 1; text-align: center; padding: clamp(56px, 5vw, 70px) 0 0 }
 h1, h2 { font-weight: 600; letter-spacing: -.035em; text-wrap: balance; line-height: 1.05 }
-h1 { font-size: clamp(53px, 6.55vw, 88px); letter-spacing: -.038em; word-spacing: .035em }
+h1 { font-size: clamp(48px, 6.1vw, 85px); letter-spacing: -.038em; word-spacing: .035em }
 h1 span {
   display: inline-block; padding-right: .065em; margin-right: -.065em;
   background: linear-gradient(97deg, #84f5d5 4%, #90d7fa 54%, #bca2ff);
@@ -72,7 +72,33 @@ h1 span {
   color: #b9c1cc; margin: 18px auto 0; max-width: 63ch; font-size: clamp(17px, 1.5vw, 20px);
   text-wrap: balance; line-height: 1.5; letter-spacing: -.016em;
 }
-.actions { justify-content: center; gap: 12px; margin-top: 24px }
+.installer { width: min(100%, 564px); margin: 24px auto 0; text-align: left; scroll-margin-top: 36px }
+.installer-top, .installer-methods, .installer-line, .installer-copy { display: flex; align-items: center }
+.installer-top { justify-content: space-between; color: var(--hint); font-size: 12px; padding: 0 3px 9px }
+.installer-methods { gap: 20px }
+.installer-methods button {
+  color: var(--muted); height: 33px; font: 560 12px var(--mono); text-transform: uppercase;
+  letter-spacing: .105em; border-bottom: 2px solid transparent;
+}
+.installer-methods button:hover { color: var(--text) }
+.installer-methods [aria-pressed=true] { color: var(--mint); border-color: currentColor }
+.installer-line {
+  min-height: 56px; border-radius: 12px; border: 1px solid #ffffff26; overflow: hidden;
+  background: #101318f5; box-shadow: 0 6px 20px #0002, inset 0 1px #ffffff05;
+}
+.installer-line > span { color: var(--mint); font: 500 17px var(--mono); margin-left: 17px; user-select: none }
+.installer-line code {
+  flex: 1; min-width: 0; padding: 12px; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
+  font: 14px/1.55 var(--mono); color: var(--text); text-wrap: balance;
+}
+.installer-copy {
+  align-self: stretch; flex-shrink: 0; justify-content: center; gap: 7px; width: 94px;
+  border-left: 1px solid var(--stroke); color: #c8d2e0; font-weight: 550; font-size: 13px;
+}
+.installer-copy svg { width: 16px; height: 16px }
+.installer-copy:focus-visible { outline-offset: -4px }
+.installer-copy:hover, .installer-copy.copied { color: var(--mint); background: #8af4d50a }
+.actions { justify-content: center; gap: 12px; margin-top: 22px }
 .requirements { margin-top: 13px; color: var(--hint); display: flex; justify-content: center; align-items: center; font-size: 13px }
 .requirements > span + span::before { content: ""; display: inline-block; width: 3px; height: 3px; border-radius: 100%; margin: 0 12px .2em; background: #64707c }
 .stage { position: relative; margin-top: clamp(46px, 3.8vw, 54px); isolation: isolate }
@@ -438,7 +464,7 @@ summary:hover { color: var(--mint) }
   }
   .ready #navigation.open { display: flex }
   #navigation a { padding: 10px 0; font-size: 15px }
-  h1 { font-size: clamp(52px, 10.6vw, 70px) }
+  h1 { font-size: clamp(45px, 11.7vw, 70px) }
   h1 span { display: block; width: max-content; max-width: 100%; margin: .03em auto 0 }
   .hero-text > p:first-of-type { max-width: 44ch; margin-top: 17px; text-wrap: pretty }
   .hero-text { padding-top: 48px }
@@ -456,6 +482,15 @@ summary:hover { color: var(--mint) }
 }
 @media (max-width: 560px) {
   :root { --gutter: 18px }
+  .installer { margin-top: 18px }
+  .installer-top { font-size: 11px; padding-inline: 0 }
+  .installer-methods { gap: 14px }
+  .installer-methods button { font-size: 11px; letter-spacing: .05em; height: 38px }
+  .installer-line { min-height: 58px }
+  .installer-line > span { margin-left: 11px; font-size: 14px }
+  .installer-line code { font-size: clamp(11.5px, 2.9vw, 13px); padding: 9px 7px; letter-spacing: -.015em }
+  .installer-copy { width: 46px }
+  .installer-copy span { display: none }
   .hero-text .button { padding-inline: 12px; font-size: 14px; gap: 6px; border-radius: 10px }
   .hero-text .button.primary svg { width: 18px; height: 18px }
   .requirements > span + span::before { margin-inline: 8px }
@@ -483,7 +518,7 @@ summary:hover { color: var(--mint) }
 }
 @media (max-width: 389px) {
   :root { --gutter: 15px }
-  h1 { font-size: 13.1vw }
+  h1 { font-size: 11.6vw }
   .hero-text .button { padding-inline: 10px; font-size: 13px }
   .mast-actions { gap: 6px }
   .button.small { padding-inline: 10px }
@@ -494,6 +529,8 @@ summary:hover { color: var(--mint) }
   .step strong { font-size: 13px }
 }
 @media (max-width: 350px) {
+  .installer-methods { gap: 10px }
+  .installer-top { font-size: 10px }
   .mast-git, .button.secondary svg { display: none }
   .actions { gap: 6px }
   .hero-text .button { padding-inline: 8px }
