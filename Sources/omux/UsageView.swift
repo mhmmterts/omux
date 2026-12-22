@@ -18,6 +18,9 @@ struct UsageView: View {
     /// beside it only while the rail is open; under the session list they are bars.
     var onRail = false
     var railOpen = false
+    /// The pointer is on the rings. A tooltip waits about a second before it shows; the windows
+    /// are what the rings are for, so they are shown the moment the pointer arrives.
+    @State private var peeking = false
 
     var body: some View {
         Group {
@@ -59,7 +62,13 @@ struct UsageView: View {
             .padding(7)
             .contentShape(Rectangle())
             .onTapGesture { if isCodex { Task { await codex.refreshUsage() } } else { monitor.refresh() } }
-            .help(railOpen ? "" : summary)
+            .onHover { peeking = $0 }
+            // Drawn beside the rail rather than in it: the strip is too narrow to hold it, and
+            // an overlay is not clipped by the frame.
+            .overlay(alignment: .leading) {
+                if peeking, !railOpen { peek.offset(x: 34).allowsHitTesting(false) }
+            }
+            .accessibilityLabel(summary)
             if railOpen {
                 VStack(alignment: .leading, spacing: 1) {
                     if limits.isEmpty {
@@ -80,6 +89,35 @@ struct UsageView: View {
                 Spacer(minLength: 0)
             }
         }
+    }
+
+    /// Every window at once, named, used and when it starts over: what the rings stand for.
+    private var peek: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(isCodex ? "Codex limits" : "Claude limits")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            if limits.isEmpty {
+                Text((isCodex ? codex.usageError : monitor.error) ?? "Loading limits…")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(limits) { limit in
+                HStack(spacing: 6) {
+                    Text(limit.label).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
+                    Text("\(limit.percent)%").fontWeight(.medium).foregroundStyle(limit.numberTint)
+                    if let reset = limit.resetShort { Text(reset).foregroundStyle(.tertiary) }
+                }
+            }
+        }
+        .font(.system(size: 11).monospacedDigit())
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.12)))
+        .shadow(color: .black.opacity(0.28), radius: 10, y: 3)
+        .transition(.opacity)
+        .zIndex(1)
     }
 
     private var bars: some View {

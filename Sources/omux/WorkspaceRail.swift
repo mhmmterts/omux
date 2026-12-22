@@ -206,18 +206,75 @@ struct WorkspaceFooter: View {
     }
 }
 
+/// How the rail arranges projects. Pure, so the order and the fold can be tested without a view.
+enum RailOrder {
+    /// The projects with something going on keep the sidebar's order; the quiet ones follow,
+    /// most recently used first.
+    static func split(_ groups: [TabGroup], isActive: (TabGroup) -> Bool,
+                      lastActivity: (TabGroup) -> Date) -> (active: [TabGroup], idle: [TabGroup]) {
+        (groups.filter(isActive),
+         groups.filter { !isActive($0) }.sorted { lastActivity($0) > lastActivity($1) })
+    }
+
+    /// Two or more quiet projects fold behind one tile. The project on show stays in view, so
+    /// a stack holding it lists itself.
+    static func listed(idle: [TabGroup], shownID: UUID?, expanded: Bool) -> Bool {
+        idle.count < 2 || expanded || idle.contains { $0.id == shownID }
+    }
+}
+
 private struct WorkspaceProjects: View {
     @EnvironmentObject private var store: Store
     @ObservedObject private var settings = WorkspaceSettings.shared
     let shownID: UUID?
     let named: Bool
     @State private var destination: UUID?
+    /// The idle projects are listed under their stack instead of folded into it.
+    @State private var idleListed = false
 
     var body: some View {
         let groups = settings.layout.arranged(store.groups)
-        let divider = groups.first?.pinned == true ? groups.first(where: { !$0.pinned })?.id : nil
-        ForEach(groups) { group in
+        let parts = RailOrder.split(groups, isActive: { store.isActive($0) },
+                                    lastActivity: { store.lastActivity($0) })
+        let listed = RailOrder.listed(idle: parts.idle, shownID: shownID, expanded: idleListed)
+        let divider = parts.active.first?.pinned == true ? parts.active.first(where: { !$0.pinned })?.id : nil
+        ForEach(parts.active) { group in
             if group.id == divider { WorkspaceStyle.hairline.frame(height: 1).padding(.vertical, 3) }
+            row(group, in: groups)
+        }
+        if parts.idle.count >= 2 {
+            Button { withAnimation(.easeOut(duration: 0.14)) { idleListed.toggle() } } label: {
+                HStack(spacing: 8) {
+                    Text("+\(parts.idle.count)")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(WorkspaceStyle.muted)
+                        .frame(width: 27, height: 27)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(WorkspaceStyle.stroke,
+                                                                          style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                        .frame(width: 41)
+                    if named {
+                        Text("Idle projects").font(.system(size: 12.5)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundStyle(WorkspaceStyle.muted)
+                            .rotationEffect(.degrees(listed ? 90 : 0))
+                    }
+                }.frame(height: 38).contentShape(Rectangle())
+            }
+            .foregroundStyle(WorkspaceStyle.muted)
+            .buttonStyle(WorkspaceLinkStyle(selected: false))
+            .help(parts.idle.map(\.name).joined(separator: ", "))
+        }
+        if listed {
+            ForEach(parts.idle) { group in
+                row(group, in: groups).opacity(0.75)
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ group: TabGroup, in groups: [TabGroup]) -> some View {
+        Group {
             HStack(spacing: 3) {
                 let active = group.id == shownID
                 Button { store.switchProject(group) } label: {

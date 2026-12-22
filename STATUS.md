@@ -11,7 +11,7 @@ conversation it follows, and this session's performance fixes.
   `Sources/omux/Store.swift` (our `~/.claude/sessions` record scan kept, upstream's
   `CLAUDE_CONFIG_DIR` awareness and `claudeConversation` added on top).
 - `fork/main` fast-forwarded to upstream `main`.
-- Suite green: 596 + 18 + 47 tests, 0 failures, 7 skipped.
+- Suite green: 602 + 18 + 47 tests, 0 failures, 7 skipped.
 - Merged upstream 0.13.2 (`5bb960d`, 2026-12-22), 37 commits, into the branch. Seven files
   conflicted. Upstream had integrated our PRs #91, #92, #95, #96 and #97 in richer form, so
   `Store.closePane`, the right panel's gutter (`PanelHandle`, `PanelLimit`) and `build.sh`'s
@@ -21,6 +21,11 @@ conversation it follows, and this session's performance fixes.
   `OmuxApp.swift`.
 - `/Applications/omux.app` built and installed in place, version 0.13.2, 42M. No Beta or
   duplicate bundle.
+- Two fixes on top of 0.13.2, both ours: `RailOrder` in `WorkspaceRail.swift` brings the idle
+  project fold back to the workspace rail (`RailOrderTests`, 6 tests), and `UsageView.peek`
+  replaces the rings' tooltip with an overlay shown on hover without a wait. The overlay is
+  appearance, so it has no test: check by hand that it shows beside the rail and goes when the
+  pointer leaves.
 
 ## This session's performance work, with the measurements
 
