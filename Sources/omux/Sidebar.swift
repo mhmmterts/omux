@@ -685,6 +685,16 @@ struct TabMenu: View {
 }
 
 struct GroupMenu: View {
+    /// What the menu offers about the idle stack. A pinned project never folds into it, so it
+    /// is offered nothing; every other project can be sent there or brought back. The workspace
+    /// rail of 0.13 hid this because it listed every project; it folds them again, so it doesn't.
+    enum IdleChoice: Equatable { case none, toActive, toIdle }
+
+    static func idleChoice(pinned: Bool, forcedIdle: Bool) -> IdleChoice {
+        if pinned { return .none }
+        return forcedIdle ? .toActive : .toIdle
+    }
+
     @EnvironmentObject var store: Store
     @AppStorage(Prefs.sidebarLayout) private var layout = "rail"
     let group: TabGroup
@@ -708,12 +718,10 @@ struct GroupMenu: View {
             .disabled(movable.first?.id == group.id)
         Button("Move Down") { store.moveGroup(group.id, by: 1) }
             .disabled(movable.last?.id == group.id)
-        if group.pinned || workspace {
-            // Pinned projects never fold into the idle stack.
-        } else if group.forcedIdle {
-            Button("Move to Active") { store.wake(group.id) }
-        } else {
-            Button("Move to Idle") { store.updateGroup(group.id) { $0.forcedIdle = true } }
+        switch Self.idleChoice(pinned: group.pinned, forcedIdle: group.forcedIdle) {
+        case .none: EmptyView()
+        case .toActive: Button("Move to Active") { store.wake(group.id) }
+        case .toIdle: Button("Move to Idle") { store.updateGroup(group.id) { $0.forcedIdle = true } }
         }
         Divider()
         Button("Delete Project", role: .destructive) { store.deleteGroup(group.id) }

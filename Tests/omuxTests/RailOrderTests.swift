@@ -44,3 +44,20 @@ final class RailOrderTests: XCTestCase {
         XCTAssertTrue(RailOrder.listed(idle: idle, shownID: idle[1].id, expanded: false))
     }
 }
+
+/// "Move to Idle" was hidden on the workspace rail of 0.13, which listed every project and had
+/// no stack to move one into. The stack is back, so the choice is offered again.
+final class IdleChoiceTests: XCTestCase {
+    func testAnOrdinaryProjectCanBeSentToTheStack() {
+        XCTAssertEqual(GroupMenu.idleChoice(pinned: false, forcedIdle: false), .toIdle)
+    }
+
+    func testOneAlreadyInTheStackCanComeBack() {
+        XCTAssertEqual(GroupMenu.idleChoice(pinned: false, forcedIdle: true), .toActive)
+    }
+
+    func testAPinnedProjectIsOfferedNeither() {
+        XCTAssertEqual(GroupMenu.idleChoice(pinned: true, forcedIdle: false), .none)
+        XCTAssertEqual(GroupMenu.idleChoice(pinned: true, forcedIdle: true), .none)
+    }
+}
