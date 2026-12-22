@@ -35,10 +35,11 @@ conversation it follows, and this session's performance fixes.
 - `build.sh` removes `build/omux.app` after installing, so the only bundle is the one in
   `/Applications`. `--dist` and `--beta-main` keep theirs, which is what they produce.
 - Fixes on top of 0.13.2, all ours: `RailOrder` in `WorkspaceRail.swift` brings the idle
-  project fold back to the workspace rail (`RailOrderTests`, 6 tests), and `UsageView.peek`
-  replaces the rings' tooltip with an overlay shown on hover without a wait. The overlay is
+  project fold back to the workspace rail (`RailOrderTests`, 6 tests), and the usage rings
+  sit under the project list, where the open rail names each window beside them. The overlay is
   appearance, so it has no test: check by hand that it shows beside the rail and goes when the
-  pointer leaves. `TerminalHost.hide` defers the terminal's `isHidden` out of the SwiftUI
+  pointer leaves. `WorkspaceRail.hoverOpenDelay` is 120 ms again, as `ProjectRail`'s was.
+  `TerminalHost.hide` defers the terminal's `isHidden` out of the SwiftUI
   update that asks for it, which is what hung the app on "Open the composer for this session"
   (`TerminalHiddenTests`, 4 tests). The rings moved from `WorkspaceFooter` to the foot of
   `WorkspaceRail`, so a collapsed sidebar still shows them.

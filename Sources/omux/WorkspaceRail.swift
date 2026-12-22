@@ -58,6 +58,10 @@ struct WorkspaceRail: View {
     @State private var hovering = false
 
     static let namedWidth: CGFloat = 166
+    /// How long the pointer rests on the rail before the names slide out. Short enough not to
+    /// feel like a wait, long enough that crossing the rail on the way elsewhere leaves it shut.
+    /// The old project rail opened in 120 ms; the workspace rail asked for 420.
+    static let hoverOpenDelay = 120
     private var persistent: Bool { names && sidebar && layout == "rail" }
     private var wide: Bool { persistent || rail.open }
 
@@ -117,7 +121,7 @@ struct WorkspaceRail: View {
         }
         .task(id: hovering && !persistent) {
             guard hovering && !persistent else { return }
-            do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(Self.hoverOpenDelay)) } catch { return }
             withAnimation(.easeOut(duration: 0.14)) { rail.open = true }
         }
         .onChange(of: persistent) { rail.open = false }

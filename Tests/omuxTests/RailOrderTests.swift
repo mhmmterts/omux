@@ -61,3 +61,12 @@ final class IdleChoiceTests: XCTestCase {
         XCTAssertEqual(GroupMenu.idleChoice(pinned: true, forcedIdle: true), .none)
     }
 }
+
+/// The workspace rail of 0.13 waited 420 ms before sliding the names out, where the old project
+/// rail opened in 120 ms. The wait is what made it feel slow.
+final class RailHoverTests: XCTestCase {
+    func testTheRailOpensAsFastAsTheOldOne() {
+        XCTAssertEqual(WorkspaceRail.hoverOpenDelay, 120)
+        XCTAssertEqual(Double(WorkspaceRail.hoverOpenDelay) / 1000, ProjectRail.hoverOpenDelay, accuracy: 0.001)
+    }
+}

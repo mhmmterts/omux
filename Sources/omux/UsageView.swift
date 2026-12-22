@@ -18,9 +18,6 @@ struct UsageView: View {
     /// beside it only while the rail is open; under the session list they are bars.
     var onRail = false
     var railOpen = false
-    /// The pointer is on the rings. A tooltip waits about a second before it shows; the windows
-    /// are what the rings are for, so they are shown the moment the pointer arrives.
-    @State private var peeking = false
 
     var body: some View {
         Group {
@@ -62,13 +59,7 @@ struct UsageView: View {
             .padding(7)
             .contentShape(Rectangle())
             .onTapGesture { if isCodex { Task { await codex.refreshUsage() } } else { monitor.refresh() } }
-            .onHover { peeking = $0 }
-            // Drawn beside the rail rather than in it: the strip is too narrow to hold it, and
-            // an overlay is not clipped by the frame.
-            .overlay(alignment: .leading) {
-                if peeking, !railOpen { peek.offset(x: 34).allowsHitTesting(false) }
-            }
-            .accessibilityLabel(summary)
+            .help(railOpen ? "" : summary)
             if railOpen {
                 VStack(alignment: .leading, spacing: 1) {
                     if limits.isEmpty {
@@ -89,20 +80,6 @@ struct UsageView: View {
                 Spacer(minLength: 0)
             }
         }
-    }
-
-    /// The tooltip's own text and chrome, drawn by omux so that it comes with the pointer
-    /// rather than after AppKit's wait of about a second. Nothing else about it changes.
-    private var peek: some View {
-        Text(summary)
-            .font(.system(size: 11))
-            .foregroundStyle(.primary)
-            .fixedSize()
-            .padding(.horizontal, 5).padding(.vertical, 3)
-            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.18)))
-            .shadow(color: .black.opacity(0.22), radius: 4, y: 1)
-            .zIndex(1)
     }
 
     private var bars: some View {
