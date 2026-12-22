@@ -261,9 +261,6 @@ struct ContentView: View {
     /// window redraws nothing on its account.
     @State private var panelLimit = PanelLimit()
     @ObservedObject private var home = HomeState.shared
-    /// The drag in progress, else what was kept.
-    private var shownPanelWidth: Double { PanelHandle.clamp(dragPanelWidth ?? panelWidth) }
-
     /// The session list is closed and the projects are on a rail: the rail stays, by itself.
     private var railAlone: Bool { !showSidebar && (Persistence.workspaceEnabled || sidebarLayout == "rail") }
     private var railWidth: CGFloat { Persistence.workspaceEnabled ? WorkspaceStyle.railWidth : ProjectRail.width }
@@ -604,9 +601,7 @@ struct SessionHeader: View {
                     Button { store.composerSessions.insert(id) } label: { Image(systemName: "text.bubble") }
                         .help("Open the composer for this session")
                 }
-                Menu {
-                    Button("New Shell to the Right") { store.splitWithShell(id, axis: .horizontal) }
-                    Button("New Shell Below") { store.splitWithShell(id, axis: .vertical) }
+                Button {
                     let others = (store.selectedGroup?.tabs ?? []).filter { $0.id != id }
                     SplitMenu.show(SplitMenu.Model(others: others.map { ($0.name, $0.id) },
                                                    onShell: { store.splitWithShell(id, axis: $0) },

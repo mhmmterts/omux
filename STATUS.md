@@ -11,10 +11,16 @@ conversation it follows, and this session's performance fixes.
   `Sources/omux/Store.swift` (our `~/.claude/sessions` record scan kept, upstream's
   `CLAUDE_CONFIG_DIR` awareness and `claudeConversation` added on top).
 - `fork/main` fast-forwarded to upstream `main`.
-- Suite green: 340 + 17 + 27 tests, 0 failures, 5 skipped.
-- Merged upstream `92d8757` (2026-12-19) cleanly: `site/` and `README.md` only, no Swift
-  source touched, so no version bump.
-- `/Applications/omux.app` built and installed, version 0.12.7.
+- Suite green: 596 + 18 + 47 tests, 0 failures, 7 skipped.
+- Merged upstream 0.13.2 (`5bb960d`, 2026-12-22), 37 commits, into the branch. Seven files
+  conflicted. Upstream had integrated our PRs #91, #92, #95, #96 and #97 in richer form, so
+  `Store.closePane`, the right panel's gutter (`PanelHandle`, `PanelLimit`) and `build.sh`'s
+  hardened runtime took upstream's side. Ours kept: the sidebar cache note, the wheel pacing
+  in `TermView`, the rail's hover comment, `SplitMenu`, and the `claudeFullScreen` toggle,
+  which moved to `SettingsPages.swift` because upstream split `SettingsView` out of
+  `OmuxApp.swift`.
+- `/Applications/omux.app` built and installed in place, version 0.13.2, 42M. No Beta or
+  duplicate bundle.
 
 ## This session's performance work, with the measurements
 
