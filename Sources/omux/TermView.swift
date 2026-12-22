@@ -1098,6 +1098,17 @@ struct TerminalHost: NSViewRepresentable {
         }
     }
 
+    /// Shows or hides the terminal after the update that asked for it, never inside it.
+    /// Changing `isHidden` makes AppKit rebuild the window's key-view loop, which asks the
+    /// hosting view for its responder node and re-enters the SwiftUI update already running.
+    /// Done from `updateNSView` that recursion never ends: opening the composer for a session
+    /// hung omux 0.13.2 for eleven seconds at a time.
+    static func hide(_ hidden: Bool, _ view: NSView,
+                     after later: (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
+        guard view.isHidden != hidden else { return }
+        later { view.isHidden = hidden }
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> Container {
@@ -1113,7 +1124,7 @@ struct TerminalHost: NSViewRepresentable {
         container.layer?.backgroundColor = theme.background.cgColor
         // Under a transcript the terminal keeps its size and screen but doesn't draw.
         let visible = context.environment.terminalVisible
-        if termView.isHidden == visible { termView.isHidden = !visible }
+        Self.hide(!visible, termView)
         guard context.coordinator.currentID != termView.tabID || termView.superview !== container else { return }
         context.coordinator.currentID = termView.tabID
         container.subviews.forEach { $0.removeFromSuperview() }

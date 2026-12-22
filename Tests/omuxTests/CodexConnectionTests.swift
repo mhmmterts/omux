@@ -60,8 +60,12 @@ final class CodexConnectionTests: XCTestCase {
         try "export PATH=\"\(home.path)/bin:$PATH\"\n".write(to: home.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
         var env = ProcessInfo.processInfo.environment
         env["ZDOTDIR"] = home.path
+        // The watcher shell keeps running after codex exits, so the probe loop is what ends
+        // this. Eight seconds of it is the app's patience, not the suite's.
+        let attempts = CodexConnection.connectAttempts
+        CodexConnection.connectAttempts = 3
         let connection = CodexConnection(environment: env)
-        defer { connection.close() }
+        defer { CodexConnection.connectAttempts = attempts; connection.close() }
         var disconnected = false
         connection.onDisconnect = { disconnected = true }
         do {

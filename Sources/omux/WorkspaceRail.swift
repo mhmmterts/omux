@@ -97,6 +97,12 @@ struct WorkspaceRail: View {
                     }
                 }
             } else { Spacer(minLength: 0) }
+            // Under the projects, not in the footer: collapsed, the footer keeps only the
+            // profile mark, and the limits went with the rest of it.
+            WorkspaceStyle.hairline.frame(height: 1).padding(.horizontal, 3)
+            UsageView(onRail: true, railOpen: wide)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
         }
         .padding(.horizontal, 8)
         .frame(width: rail.open ? 206 : persistent ? Self.namedWidth : WorkspaceStyle.railWidth)
@@ -186,7 +192,6 @@ struct WorkspaceFooter: View {
             if !compact {
                 Spacer(minLength: 0)
                 UpdateAvailableButton()
-                UsageView(onRail: true)
                 Button(action: toggleTheme) {
                     Image(systemName: theme.isLight ? "moon" : "sun.max").font(.system(size: 14))
                 }.buttonStyle(IconButtonStyle(size: 27)).foregroundStyle(WorkspaceStyle.muted)

@@ -134,7 +134,11 @@ if [[ "$MODE" == "install" ]]; then
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$NAME.app"
   /System/Library/CoreServices/pbs -flush 2>/dev/null || true
   /System/Library/CoreServices/pbs -update 2>/dev/null || true
-  echo "Built and installed /Applications/$NAME.app ($(du -sh "$APP" | cut -f1))"
+  SIZE=$(du -sh "$APP" | cut -f1)
+  # One bundle only: the copy under build/ is the staging area, not a second app to open by
+  # mistake. --dist and --beta-main keep theirs, because that is what they produce.
+  rm -rf "$APP"
+  echo "Built and installed /Applications/$NAME.app ($SIZE)"
   exit 0
 fi
 

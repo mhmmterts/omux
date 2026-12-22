@@ -21,11 +21,22 @@ conversation it follows, and this session's performance fixes.
   `OmuxApp.swift`.
 - `/Applications/omux.app` built and installed in place, version 0.13.2, 42M. No Beta or
   duplicate bundle.
-- Two fixes on top of 0.13.2, both ours: `RailOrder` in `WorkspaceRail.swift` brings the idle
+- `scripts/test.sh` runs the suite in parallel: 22.6 s against 59.3 s for a plain `swift test`,
+  671 tests, measured 2026-12-22. Two tests held the clock on their own and now inject the
+  wait they were sitting out: `CodexConnection.shutdownTurns` (10.76 s to 0.83 s) and
+  `CodexConnection.connectAttempts` (8.47 s to 0.39 s). `TranscriptTests`' cap test went from
+  300 to 200 records, 12 MB against an 8 MB ceiling (6.22 s to 4.17 s). No test was deleted:
+  the ten that look assertion-free all fail through `waitUntil` or a trap instead.
+- `build.sh` removes `build/omux.app` after installing, so the only bundle is the one in
+  `/Applications`. `--dist` and `--beta-main` keep theirs, which is what they produce.
+- Fixes on top of 0.13.2, all ours: `RailOrder` in `WorkspaceRail.swift` brings the idle
   project fold back to the workspace rail (`RailOrderTests`, 6 tests), and `UsageView.peek`
   replaces the rings' tooltip with an overlay shown on hover without a wait. The overlay is
   appearance, so it has no test: check by hand that it shows beside the rail and goes when the
-  pointer leaves.
+  pointer leaves. `TerminalHost.hide` defers the terminal's `isHidden` out of the SwiftUI
+  update that asks for it, which is what hung the app on "Open the composer for this session"
+  (`TerminalHiddenTests`, 4 tests). The rings moved from `WorkspaceFooter` to the foot of
+  `WorkspaceRail`, so a collapsed sidebar still shows them.
 
 ## This session's performance work, with the measurements
 

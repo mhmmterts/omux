@@ -91,33 +91,18 @@ struct UsageView: View {
         }
     }
 
-    /// Every window at once, named, used and when it starts over: what the rings stand for.
+    /// The tooltip's own text and chrome, drawn by omux so that it comes with the pointer
+    /// rather than after AppKit's wait of about a second. Nothing else about it changes.
     private var peek: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(isCodex ? "Codex limits" : "Claude limits")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            if limits.isEmpty {
-                Text((isCodex ? codex.usageError : monitor.error) ?? "Loading limits…")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(limits) { limit in
-                HStack(spacing: 6) {
-                    Text(limit.label).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
-                    Text("\(limit.percent)%").fontWeight(.medium).foregroundStyle(limit.numberTint)
-                    if let reset = limit.resetShort { Text(reset).foregroundStyle(.tertiary) }
-                }
-            }
-        }
-        .font(.system(size: 11).monospacedDigit())
-        .lineLimit(1)
-        .fixedSize()
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.12)))
-        .shadow(color: .black.opacity(0.28), radius: 10, y: 3)
-        .transition(.opacity)
-        .zIndex(1)
+        Text(summary)
+            .font(.system(size: 11))
+            .foregroundStyle(.primary)
+            .fixedSize()
+            .padding(.horizontal, 5).padding(.vertical, 3)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.18)))
+            .shadow(color: .black.opacity(0.22), radius: 4, y: 1)
+            .zIndex(1)
     }
 
     private var bars: some View {

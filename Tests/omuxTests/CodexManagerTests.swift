@@ -26,8 +26,12 @@ final class CodexManagerTests: XCTestCase {
         _ = await ShellPath.load()
         let previousZDOTDIR = ProcessInfo.processInfo.environment["ZDOTDIR"]
         setenv("ZDOTDIR", home.path, 1)
+        // Ten seconds of waiting is the app's patience, not something the suite should sit out.
+        let turns = CodexConnection.shutdownTurns
+        CodexConnection.shutdownTurns = 3
         let manager = CodexManager()
         defer {
+            CodexConnection.shutdownTurns = turns
             manager.shutdown()
             if let previousZDOTDIR { setenv("ZDOTDIR", previousZDOTDIR, 1) } else { unsetenv("ZDOTDIR") }
             let text = (try? String(contentsOf: pids, encoding: .utf8)) ?? ""

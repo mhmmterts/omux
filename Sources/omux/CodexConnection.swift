@@ -173,8 +173,13 @@ final class CodexConnection {
         }
         do { try child.run() } catch { throw CodexError.unavailable }
         process = child
-        try await openSocket(port: port, child: child, endpoint: endpoint, attempts: 80)
+        try await openSocket(port: port, child: child, endpoint: endpoint, attempts: Self.connectAttempts)
     }
+
+    /// How many turns of 100 ms a local server is given to answer `/readyz`: eight seconds.
+    /// The watcher shell outlives a codex that exits at once, so a server that never comes up
+    /// is only found when these run out. A test sets it low rather than waiting that out.
+    static var connectAttempts = 80
 
     private func openSocket(port: UInt16, child: Process, endpoint: String, attempts: Int) async throws {
         // Probe readiness before opening the authenticated WebSocket. Never send a
@@ -325,8 +330,12 @@ final class CodexConnection {
         if notify { onDisconnect?() }
     }
 
+    /// How many turns of 100 ms a server that will not stop is waited for: ten seconds in the
+    /// app. A test that wants the refusal sets it low rather than waiting that out.
+    static var shutdownTurns = 100
+
     func waitForShutdown() async throws {
-        for _ in 0..<100 {
+        for _ in 0..<Self.shutdownTurns {
             retiring.removeAll { !$0.isRunning }
             if retiring.isEmpty { return }
             try await Task.sleep(for: .milliseconds(100))

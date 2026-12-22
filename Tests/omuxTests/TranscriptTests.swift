@@ -807,16 +807,16 @@ final class TranscriptTests: XCTestCase {
 
     func testOldHeavyContentIsTrimmedUnderTheCap() {
         let m = model()
-        // 60 KB tool outputs, three hundred of them: well past the 8 MB ceiling.
+        // 60 KB tool outputs, two hundred of them: 12 MB, half as much again as the 8 MB ceiling.
         let big = String(repeating: "x", count: 60_000)
         var records: [[String: Any]] = [object(#"{"type":"user","message":{"role":"user","content":"go"}}"#)]
-        for i in 0..<300 {
+        for i in 0..<200 {
             records.append(object(#"{"type":"assistant","message":{"id":"m\#(i)","content":[{"type":"tool_use","id":"t\#(i)","name":"Bash","input":{"command":"run \#(i)"}}]}}"#))
             records.append(object("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\(i)\",\"content\":\"line one\\n\(big)\"}]}}"))
         }
         m.ingest(records)
         let rows = m.blocks.flatMap(\.tools)
-        XCTAssertEqual(rows.count, 300)
+        XCTAssertEqual(rows.count, 200)
         XCTAssertTrue(rows.first!.trimmed, "the oldest row loses its output")
         XCTAssertNil(rows.first!.output)
         XCTAssertEqual(rows.first!.result, "line one", "its first line stays")
