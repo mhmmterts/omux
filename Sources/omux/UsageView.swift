@@ -1,5 +1,15 @@
 import SwiftUI
 
+/// The nested limit rings on the rail. Every diameter stays even, so a 2pt stroke
+/// centred on the path lands on whole pixels instead of half ones.
+enum UsageRings {
+    static let box: CGFloat = 18
+    static let line: CGFloat = 2
+    static let step: CGFloat = 3
+    static func inset(_ index: Int) -> CGFloat { CGFloat(index) * step }
+    static func diameter(_ index: Int) -> CGFloat { box - 2 * inset(index) }
+}
+
 /// One compact line of Claude limits: `5h 1%  Week 32%  Fable 35%`, each with a
 /// hairline bar. Hovering a limit swaps its text for the reset time.
 struct UsageView: View {
@@ -46,16 +56,16 @@ struct UsageView: View {
         HStack(spacing: 9) {
             ZStack {
                 ForEach(Array(limits.prefix(3).enumerated()), id: \.element.id) { index, limit in
-                    let inset = CGFloat(index) * 3.5
-                    Circle().stroke(.primary.opacity(0.1), lineWidth: 2).padding(inset)
+                    let inset = UsageRings.inset(index)
+                    Circle().stroke(.primary.opacity(0.1), lineWidth: UsageRings.line).padding(inset)
                     Circle().trim(from: 0, to: max(0.03, CGFloat(min(limit.percent, 100)) / 100))
-                        .stroke(limit.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .stroke(limit.tint, style: StrokeStyle(lineWidth: UsageRings.line, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .padding(inset)
                 }
-                if limits.isEmpty { Circle().stroke(.primary.opacity(0.1), lineWidth: 2) }
+                if limits.isEmpty { Circle().stroke(.primary.opacity(0.1), lineWidth: UsageRings.line) }
             }
-            .frame(width: 16, height: 16)
+            .frame(width: UsageRings.box, height: UsageRings.box)
             .padding(7)
             .contentShape(Rectangle())
             .onTapGesture { if isCodex { Task { await codex.refreshUsage() } } else { monitor.refresh() } }
