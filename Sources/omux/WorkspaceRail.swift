@@ -77,7 +77,7 @@ struct WorkspaceRail: View {
             if layout == "rail" || !sidebar {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        LazyVStack(spacing: 5) {
+                        LazyVStack(alignment: .leading, spacing: 5) {
                             WorkspaceProjects(shownID: project?.id, named: wide)
                             Button { store.openFolderPanel() } label: {
                                 HStack(spacing: 8) {
@@ -87,7 +87,8 @@ struct WorkspaceRail: View {
                                                                                         style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
                                         .frame(width: 41)
                                     if wide { Text("Open folder…"); Spacer(minLength: 0) }
-                                }.frame(height: 38).contentShape(Rectangle())
+                                }.frame(height: 38).frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
                             }.foregroundStyle(WorkspaceStyle.muted).buttonStyle(WorkspaceLinkStyle(selected: false))
                                 .help("Open folder as a project (⌘O)")
                                 .contextMenu {
@@ -215,6 +216,22 @@ struct WorkspaceFooter: View {
     }
 }
 
+/// One line of the rail's project list.
+enum RailRow: Identifiable {
+    /// The rule between the pinned projects and the rest, drawn above the named group.
+    case divider(UUID)
+    case project(TabGroup, idle: Bool)
+    case stack(count: Int, open: Bool)
+
+    var id: String {
+        switch self {
+        case .divider(let id): "divider-\(id.uuidString)"
+        case .project(let group, _): group.id.uuidString
+        case .stack: "idle-stack"
+        }
+    }
+}
+
 /// How the rail arranges projects. Pure, so the order and the fold can be tested without a view.
 enum RailOrder {
     /// The projects with something going on keep the sidebar's order; the quiet ones follow,
@@ -225,10 +242,26 @@ enum RailOrder {
          groups.filter { !isActive($0) }.sorted { lastActivity($0) > lastActivity($1) })
     }
 
-    /// Two or more quiet projects fold behind one tile. The project on show stays in view, so
-    /// a stack holding it lists itself.
+    /// Two or more quiet projects fold behind one tile. A project that went quiet on its own
+    /// and is the one on show keeps the stack listed, so you can see where you are. One sent
+    /// there by hand does not: Move to Idle that left the stack open read as doing nothing.
     static func listed(idle: [TabGroup], shownID: UUID?, expanded: Bool) -> Bool {
-        idle.count < 2 || expanded || idle.contains { $0.id == shownID }
+        idle.count < 2 || expanded || idle.contains { $0.id == shownID && !$0.forcedIdle }
+    }
+
+    /// The whole list, in order, as one sequence. One sequence and not two, because a project
+    /// moving between the busy half and the quiet one must read as a reorder: across two
+    /// `ForEach` bodies it is a removal and an insertion, and the rail's tiles land askew.
+    static func rows(active: [TabGroup], idle: [TabGroup], listed: Bool) -> [RailRow] {
+        var rows: [RailRow] = []
+        let divider = active.first?.pinned == true ? active.first(where: { !$0.pinned })?.id : nil
+        for group in active {
+            if group.id == divider { rows.append(.divider(group.id)) }
+            rows.append(.project(group, idle: false))
+        }
+        if idle.count >= 2 { rows.append(.stack(count: idle.count, open: listed)) }
+        if listed { rows += idle.map { .project($0, idle: true) } }
+        return rows
     }
 }
 
@@ -246,40 +279,44 @@ private struct WorkspaceProjects: View {
         let parts = RailOrder.split(groups, isActive: { store.isActive($0) },
                                     lastActivity: { store.lastActivity($0) })
         let listed = RailOrder.listed(idle: parts.idle, shownID: shownID, expanded: idleListed)
-        let divider = parts.active.first?.pinned == true ? parts.active.first(where: { !$0.pinned })?.id : nil
-        ForEach(parts.active) { group in
-            if group.id == divider { WorkspaceStyle.hairline.frame(height: 1).padding(.vertical, 3) }
-            row(group, in: groups)
+        ForEach(RailOrder.rows(active: parts.active, idle: parts.idle, listed: listed)) { entry in
+            switch entry {
+            case .divider:
+                WorkspaceStyle.hairline.frame(height: 1).padding(.vertical, 3)
+            case .project(let group, let idle):
+                row(group, in: groups).opacity(idle ? 0.75 : 1)
+            case .stack(let count, let open):
+                stack(count: count, open: open, names: parts.idle.map(\.name))
+            }
         }
-        if parts.idle.count >= 2 {
-            Button { withAnimation(.easeOut(duration: 0.14)) { idleListed.toggle() } } label: {
-                HStack(spacing: 8) {
-                    Text("+\(parts.idle.count)")
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+    }
+
+    /// The tile the quiet projects fold behind.
+    private func stack(count: Int, open: Bool, names: [String]) -> some View {
+        Button { withAnimation(.easeOut(duration: 0.14)) { idleListed.toggle() } } label: {
+            HStack(spacing: 6) {
+                Text("+\(count)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(WorkspaceStyle.muted)
+                    .frame(width: 27, height: 27)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(WorkspaceStyle.stroke,
+                                                                      style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                    .frame(width: 41, height: 38)
+                if named {
+                    Text("Idle projects").font(.system(size: 12.5)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 7.5, weight: .bold))
                         .foregroundStyle(WorkspaceStyle.muted)
-                        .frame(width: 27, height: 27)
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(WorkspaceStyle.stroke,
-                                                                          style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                        .frame(width: 41)
-                    if named {
-                        Text("Idle projects").font(.system(size: 12.5)).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 7.5, weight: .bold))
-                            .foregroundStyle(WorkspaceStyle.muted)
-                            .rotationEffect(.degrees(listed ? 90 : 0))
-                    }
-                }.frame(height: 38).contentShape(Rectangle())
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
             }
-            .foregroundStyle(WorkspaceStyle.muted)
-            .buttonStyle(WorkspaceLinkStyle(selected: false))
-            .help(parts.idle.map(\.name).joined(separator: ", "))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        if listed {
-            ForEach(parts.idle) { group in
-                row(group, in: groups).opacity(0.75)
-            }
-        }
+        .foregroundStyle(WorkspaceStyle.muted)
+        .buttonStyle(WorkspaceLinkStyle(selected: false))
+        .help(names.joined(separator: ", "))
     }
 
     @ViewBuilder private func row(_ group: TabGroup, in groups: [TabGroup]) -> some View {
@@ -312,6 +349,7 @@ private struct WorkspaceProjects: View {
                             Spacer(minLength: 0)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(alignment: .leading) {
                         if active { Capsule().fill(WorkspaceStyle.mint).frame(width: 3, height: 25).offset(x: -8) }
                     }.contentShape(Rectangle())
@@ -325,6 +363,9 @@ private struct WorkspaceProjects: View {
                     }.buttonStyle(IconButtonStyle(size: 17)).help(group.pinned ? "Unpin" : "Pin to top")
                 }
             }
+            // Every row the same width, so a LazyVStack cannot centre them at different offsets
+            // and leave the tiles askew down the rail.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .overlay { if destination == group.id { RoundedRectangle(cornerRadius: 9).stroke(Color.mint, lineWidth: 2) } }
             .id(group.id)
             .contextMenu {

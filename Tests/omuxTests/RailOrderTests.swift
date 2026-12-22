@@ -43,6 +43,35 @@ final class RailOrderTests: XCTestCase {
         let idle = [group("api"), group("docs")]
         XCTAssertTrue(RailOrder.listed(idle: idle, shownID: idle[1].id, expanded: false))
     }
+
+    /// Move to Idle on the project you are looking at left the stack open, so the choice read
+    /// as doing nothing at all.
+    func testSendingTheProjectOnShowToTheStackFoldsItAway() {
+        var docs = group("docs")
+        docs.forcedIdle = true
+        let idle = [group("api"), docs]
+        XCTAssertFalse(RailOrder.listed(idle: idle, shownID: docs.id, expanded: false))
+    }
+
+    func testTheRowsAreOneSequenceWithTheStackBetween() {
+        let active = [group("studio")], idle = [group("api"), group("docs")]
+        let folded = RailOrder.rows(active: active, idle: idle, listed: false)
+        XCTAssertEqual(folded.map(\.id), ["\(active[0].id)", "idle-stack"])
+        let open = RailOrder.rows(active: active, idle: idle, listed: true)
+        XCTAssertEqual(open.map(\.id), ["\(active[0].id)", "idle-stack", "\(idle[0].id)", "\(idle[1].id)"])
+    }
+
+    func testTheRuleGoesAboveTheFirstUnpinnedProject() {
+        var pinned = group("studio"); pinned.pinned = true
+        let active = [pinned, group("api")]
+        let rows = RailOrder.rows(active: active, idle: [], listed: false)
+        XCTAssertEqual(rows.map(\.id), ["\(pinned.id)", "divider-\(active[1].id.uuidString)", "\(active[1].id)"])
+    }
+
+    func testNoStackForASingleQuietProject() {
+        let rows = RailOrder.rows(active: [group("studio")], idle: [group("api")], listed: true)
+        XCTAssertFalse(rows.contains { $0.id == "idle-stack" })
+    }
 }
 
 /// "Move to Idle" was hidden on the workspace rail of 0.13, which listed every project and had
