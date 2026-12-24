@@ -45,8 +45,7 @@ conversation it follows, and this session's performance fixes.
   `WorkspaceRail`, so a collapsed sidebar still shows them.
 
 - `UsageMonitor.resetDate` reads reset times with and without fractional seconds
-  (`UsageResetDateTests`). The live response was not inspected: check by hand that the open
-  rail shows the time beside the percentage.
+  (`UsageResetDateTests`). Seen working in the open rail on 2026-12-24, for `5h` and `Week`.
 
 ## This session's performance work, with the measurements
 
