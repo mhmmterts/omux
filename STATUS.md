@@ -44,6 +44,10 @@ conversation it follows, and this session's performance fixes.
   (`TerminalHiddenTests`, 4 tests). The rings moved from `WorkspaceFooter` to the foot of
   `WorkspaceRail`, so a collapsed sidebar still shows them.
 
+- `UsageMonitor.resetDate` reads reset times with and without fractional seconds
+  (`UsageResetDateTests`). The live response was not inspected: check by hand that the open
+  rail shows the time beside the percentage.
+
 ## This session's performance work, with the measurements
 
 Profiles were taken with `sample <pid> 15` (1 ms interval, 15000 main-thread samples).

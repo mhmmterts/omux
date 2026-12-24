@@ -114,6 +114,14 @@ final class UsageMonitor: ObservableObject {
         limits = []; error = short; detail = long
     }
 
+    /// The formatter takes fractional seconds or their absence, never both.
+    nonisolated static func resetDate(_ text: String) -> Date? {
+        let iso = ISO8601DateFormatter()
+        if let date = iso.date(from: text) { return date }
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return iso.date(from: text)
+    }
+
     private func load() async {
         let token: String
         switch await Task.detached(operation: Self.readToken).value {
@@ -139,8 +147,6 @@ final class UsageMonitor: ObservableObject {
                 return fail("Usage unavailable", "Anthropic's usage endpoint answered \(status). Click to try again.")
             }
             let decoded = try JSONDecoder().decode(Response.self, from: data)
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             limits = decoded.limits.map { entry in
                 let label: String
                 switch entry.kind {
@@ -151,7 +157,7 @@ final class UsageMonitor: ObservableObject {
                 return Limit(id: entry.kind + (entry.scope?.model?.display_name ?? ""),
                              label: label,
                              percent: entry.percent,
-                             resetsAt: entry.resets_at.flatMap { iso.date(from: $0) },
+                             resetsAt: entry.resets_at.flatMap(Self.resetDate),
                              kind: entry.kind)
             }
             error = nil; detail = nil
