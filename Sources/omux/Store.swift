@@ -99,8 +99,10 @@ final class Store: ObservableObject {
     @Published var showWelcome = false
     /// A file the user ⌘-clicked in a terminal; the files panel shows it.
     @Published var previewRequest: String?
-    /// File paths mentioned in the selected session's output, newest last.
-    @Published private(set) var mentionedPaths: [String] = []
+    /// The project's files named in a session's output, newest last, with the session they are from.
+    @Published var mentions: (tab: UUID, paths: [String])?
+    /// Those of the selected session: another session's are never shown while its own are read.
+    var mentionedPaths: [String] { mentions.flatMap { $0.tab == selectedTabID ? $0.paths : nil } ?? [] }
     /// Local server URLs (localhost, …) in the selected session's output, newest last.
     @Published private(set) var mentionedURLs: [String] = []
     /// The project a "New Session in Worktree" sheet is open for.
@@ -311,6 +313,18 @@ final class Store: ObservableObject {
 
     var selectedGroup: TabGroup? {
         selectedTabID.flatMap(group(containing:)) ?? groups.first
+    }
+
+    /// The project whose files the right panel lists: the selected session's, and with no
+    /// session selected the one on show, not whichever comes first.
+    func filesProject(shown: UUID?) -> TabGroup? {
+        selectedTabID.flatMap(group(containing:)) ?? groups.first { $0.id == shown } ?? groups.first
+    }
+
+    /// The folders a session's files are in: its own, as for a worktree, and its project's.
+    func fileFolders(of id: UUID) -> [String] {
+        let folders = [tab(id)?.directory, group(containing: id)?.directory].compactMap { $0 }
+        return folders.isEmpty ? [NSHomeDirectory()] : folders
     }
 
     var allTabs: [(tab: TabItem, group: TabGroup)] {
@@ -908,26 +922,27 @@ final class Store: ObservableObject {
         update(id) { $0.exited = true; $0.statusState = nil; $0.busy = false; $0.agentConnected = false }
     }
 
-    /// The last scan of mentioned paths: which session, at what output, and when.
-    private var mentionScan: (tab: UUID, output: UInt64, at: Date)?
+    /// The last scan of mentioned paths: which session, in which folders, at what output, and when.
+    private var mentionScan: (tab: UUID, folders: [String], output: UInt64, at: Date)?
 
-    /// Rescans the selected session's scrollback for file paths and local URLs (background, cheap).
+    /// Rescans the selected session's scrollback for its project's files and local URLs (background, cheap).
     func scanMentionedPaths() {
-        guard let id = selectedTabID, let view = terminals[id] else { mentionedPaths = []; mentionedURLs = []; mentionScan = nil; return }
+        guard let id = selectedTabID, let view = terminals[id] else { mentions = nil; mentionedURLs = []; mentionScan = nil; return }
         // Copying the whole scrollback is the dear part, so skip it while the screen has had no
         // new output since the last scan of this session. Every 30 seconds it runs anyway, for
         // a file that appeared or went away without a word on the screen.
-        let output = view.outputGeneration
-        if let last = mentionScan, last.tab == id, last.output == output, Date().timeIntervalSince(last.at) < 30 { return }
-        mentionScan = (id, output, Date())
+        let output = view.outputGeneration, folders = fileFolders(of: id)
+        if let last = mentionScan, last.tab == id, last.folders == folders, last.output == output, Date().timeIntervalSince(last.at) < 30 { return }
+        mentionScan = (id, folders, output, Date())
         // Read the buffer on the main actor; match and check files off it.
         let text = view.scrollbackText()
         Task { [weak self] in
             let (paths, urls) = await Task.detached {
-                (TermView.mentionedPaths(in: text), TermView.mentionedLocalURLs(in: text))
+                (TermView.mentionedPaths(in: text, within: folders), TermView.mentionedLocalURLs(in: text))
             }.value
-            guard let self, self.selectedTabID == id else { return }
-            if self.mentionedPaths != paths { self.mentionedPaths = paths }
+            // The session may have been left, or moved to another project, while its output was read.
+            guard let self, self.selectedTabID == id, self.fileFolders(of: id) == folders else { return }
+            if self.mentions?.tab != id || self.mentionedPaths != paths { self.mentions = (id, paths) }
             if self.mentionedURLs != urls { self.mentionedURLs = urls }
         }
     }
@@ -1233,17 +1248,48 @@ final class Store: ObservableObject {
         return browser
     }
 
-    /// Re-checks whether the shell has a child process (claude, a build, …).
+    /// Sessions whose shell is being looked at, and those asked about again meanwhile.
+    private var busyLooks: Set<UUID> = []
+    private var busyLooksAgain: Set<UUID> = []
+
+    /// Re-checks, off the main thread, whether the shell has a child process (claude, a build, …).
     func refreshBusy(_ id: UUID) {
-        if usesGemini(id) { return }
-        guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return }
+        guard let view = localShell(id) else { return }
+        guard busyLooks.insert(id).inserted else { busyLooksAgain.insert(id); return }
+        let pid = view.process.shellPid, connected = runtime[id]?.agentConnectedAt
+        Task { [weak self, weak view] in
+            let busy = await ProcessTree.look { ProcessTree.hasChild(pid) }
+            guard let self else { return }
+            self.busyLooks.remove(id)
+            var again = self.busyLooksAgain.remove(id) != nil
+            if let view, self.localShell(id) === view {
+                // Restarted or connected anew while it was looked at: the answer is about the past.
+                if view.process.shellPid == pid, self.runtime[id]?.agentConnectedAt == connected { self.setBusy(busy, id) }
+                else { again = true }
+            }
+            if again { self.refreshBusy(id) }
+        }
+    }
+
+    /// The same, answered before it returns: for what types into the shell depending on it.
+    func refreshBusyNow(_ id: UUID) {
+        guard let view = localShell(id) else { return }
+        setBusy(ProcessTree.hasChild(view.process.shellPid), id)
+    }
+
+    /// The session's terminal while its shell runs as a process on this Mac.
+    private func localShell(_ id: UUID) -> TermView? {
+        if usesGemini(id) { return nil }
+        guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return nil }
         // A remote session's shell isn't a process here: its agent says so itself when it runs.
         if group(containing: id)?.isRemote == true {
             update(id) { $0.busy = $0.statusState != nil }
-            return
+            return nil
         }
-        let pid = view.process.shellPid
-        let busy = pid > 0 && Self.hasChildProcess(of: pid)
+        return view
+    }
+
+    private func setBusy(_ busy: Bool, _ id: UUID) {
         if runtime[id]?.provider == .codex {
             guard codexStarts[id] == nil else { return }
             // Just connected: the shell hasn't spawned the TUI yet.
@@ -1253,7 +1299,7 @@ final class Store: ObservableObject {
                 update(id) { $0.agentConnected = false; $0.busy = false; $0.tuiReady = false }
                 // Codex updates itself on launch when a new version is out, then quits with
                 // "Please restart Codex." Do that once, so the session doesn't sit in a shell.
-                if Self.asksForRestart(view.lastLines(8)), !codexRelaunched.contains(id) {
+                if Self.asksForRestart(screenLines(id, count: 8)), !codexRelaunched.contains(id) {
                     codexRelaunched.insert(id)
                     // In the background: the session the user is in keeps the window.
                     launch(id)
@@ -1276,8 +1322,7 @@ final class Store: ObservableObject {
     /// Whether the session's shell runs a child process right now (the agent, a build, …).
     func shellHasChild(_ id: UUID) -> Bool {
         guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return false }
-        let pid = view.process.shellPid
-        return pid > 0 && Self.hasChildProcess(of: pid)
+        return ProcessTree.hasChild(view.process.shellPid)
     }
 
     /// A prompt in the foreground shell is different from a background job
@@ -1315,28 +1360,18 @@ final class Store: ObservableObject {
     /// node that runs them. Not the helpers a login shell spawns while it starts up.
     func shellRunsAgent(_ id: UUID) -> Bool {
         guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return false }
+        return ProcessTree.runsAgent(under: view.process.shellPid)
+    }
+
+    /// The same, looked up off the main thread: for waiting on an agent to come up.
+    func findShellAgent(_ id: UUID) async -> Bool {
+        guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return false }
         let pid = view.process.shellPid
-        guard pid > 0 else { return false }
-        return Self.descendantNames(of: pid).contains { Self.isAgentProcess($0) }
+        return await ProcessTree.look { ProcessTree.runsAgent(under: pid) }
     }
 
     nonisolated static func isAgentProcess(_ name: String) -> Bool {
         ["claude", "codex", "node", "bun"].contains(name)
-    }
-
-    /// The short names (`p_comm`) of every process under `pid`.
-    private static func descendantNames(of pid: pid_t) -> [String] {
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
-        var size = 0
-        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return [] }
-        var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride + 8)
-        size = procs.count * MemoryLayout<kinfo_proc>.stride
-        guard sysctl(&mib, 4, &procs, &size, nil, 0) == 0 else { return [] }
-        let all = Array(procs.prefix(size / MemoryLayout<kinfo_proc>.stride))
-        let under = Set(descendants(of: pid))
-        return all.filter { under.contains($0.kp_proc.p_pid) }.map { proc in
-            withUnsafePointer(to: proc.kp_proc.p_comm) { $0.withMemoryRebound(to: CChar.self, capacity: 17) { String(cString: $0) } }
-        }
     }
 
     /// Whether omux is still bringing the session's agent up: its command not yet typed, or
@@ -1399,29 +1434,6 @@ final class Store: ObservableObject {
         text.range(of: #"^[›❯][ \u{a0}]*\d+\. "#, options: .regularExpression) != nil
     }
 
-    private static func hasChildProcess(of pid: pid_t) -> Bool {
-        !descendants(of: pid).isEmpty
-    }
-
-    /// Every process under `pid`: the shell's child, its children, and so on.
-    private static func descendants(of pid: pid_t) -> [pid_t] {
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
-        var size = 0
-        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return [] }
-        var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride + 8)
-        size = procs.count * MemoryLayout<kinfo_proc>.stride
-        guard sysctl(&mib, 4, &procs, &size, nil, 0) == 0 else { return [] }
-        let parents = procs.prefix(size / MemoryLayout<kinfo_proc>.stride).map { ($0.kp_proc.p_pid, $0.kp_eproc.e_ppid) }
-        var found: [pid_t] = []
-        var frontier: Set<pid_t> = [pid]
-        while !frontier.isEmpty {
-            let children = parents.filter { frontier.contains($0.1) }.map(\.0)
-            frontier = Set(children).subtracting(found)
-            found.append(contentsOf: frontier)
-        }
-        return found
-    }
-
     /// The ~/.claude/projects folder for the session's working directory, where its transcript
     /// and subagent folders appear. nil for a session without a folder.
     func claudeProjectFolderURL(for id: UUID) -> URL? {
@@ -1433,16 +1445,10 @@ final class Store: ObservableObject {
     }
 
     /// The transcript of the session's Claude Code conversation. The `claude` running in the
-    /// terminal first (see `liveClaudeSessions`): that follows a /clear, a `claude` typed into a
+    /// terminal first (see `ClaudeProcesses`): that follows a /clear, a `claude` typed into a
     /// shell, or `claude --continue`. Else the tab's own id.
-    func claudeTranscriptURL(for id: UUID) -> URL? {
-        guard let tab = tab(id) else { return nil }
-        return Self.claudeTranscriptURL(pinned: tab.claudeSessionID.uuidString.lowercased(),
-                                        live: liveClaudeSessions(for: id), lookup: Self.claudeTranscriptURL)
-    }
-
     /// One of Claude Code's own session records: which conversation a process is on, and where.
-    struct ClaudeSessionRecord: Equatable {
+    struct ClaudeSessionRecord: Equatable, Sendable {
         var pid: pid_t
         var session: String
         var cwd: String?
@@ -1453,7 +1459,7 @@ final class Store: ObservableObject {
     }
 
     /// Every session record Claude Code has written, whatever process owns it.
-    static func claudeSessionRecords(in folder: String = NSHomeDirectory() + "/.claude/sessions") -> [ClaudeSessionRecord] {
+    nonisolated static func claudeSessionRecords(in folder: String = NSHomeDirectory() + "/.claude/sessions") -> [ClaudeSessionRecord] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
         return names.filter { $0.hasSuffix(".json") }.compactMap { name in
             guard let data = FileManager.default.contents(atPath: folder + "/" + name),
@@ -1475,7 +1481,7 @@ final class Store: ObservableObject {
     /// that one instead of what is on screen. Where the process tree says nothing, the records
     /// for the session's own folder answer instead, newest first, leaving out conversations that
     /// another tab is already pinned to.
-    static func liveClaudeSessionIDs(records allRecords: [ClaudeSessionRecord], descendants: Set<pid_t>,
+    nonisolated static func liveClaudeSessionIDs(records allRecords: [ClaudeSessionRecord], descendants: Set<pid_t>,
                                      cwd: String?, pinnedElsewhere: Set<String>,
                                      isRunning: (pid_t) -> Bool = Store.isRunning) -> [String] {
         // A record outlives the process that wrote it, and a spare holds no conversation.
@@ -1491,16 +1497,28 @@ final class Store: ObservableObject {
     }
 
     /// Whether a process is still there. A session record is left behind when one isn't.
-    static func isRunning(_ pid: pid_t) -> Bool {
+    nonisolated static func isRunning(_ pid: pid_t) -> Bool {
         guard pid > 0 else { return false }
         return Darwin.kill(pid, 0) == 0 || errno == EPERM
     }
 
-    /// The conversation whose subagents the session lists: the one its `claude` is on, as for the
-    /// transcript, else the session's own, in its project folder.
-    func claudeConversation(for id: UUID) -> (session: String, project: URL?) {
-        Self.claudeConversation(pinned: tab(id)?.claudeSessionID.uuidString.lowercased() ?? "", live: liveClaudeSessions(for: id),
-                                project: claudeProjectFolderURL(for: id), lookup: Self.claudeTranscriptURL)
+    func claudeTranscriptURL(for id: UUID) -> URL? { claudeLook(for: id)?.transcript() }
+
+    /// The same, looked up off the main thread: for the looks that repeat.
+    func findClaudeTranscript(for id: UUID) async -> URL? {
+        guard let look = claudeLook(for: id) else { return nil }
+        return await ProcessTree.look { look.transcript() }
+    }
+
+    /// How to find the conversation the session is on: the one its `claude` is on, else the
+    /// session's own, in its project folder.
+    func claudeLook(for id: UUID) -> ClaudeLook? {
+        guard let tab = tab(id) else { return nil }
+        let shell = terminals[id].flatMap { (runtime[id]?.exited ?? true) ? nil : $0.process.shellPid }
+        let elsewhere = Set(allTabs.filter { $0.tab.id != id }.map { $0.tab.claudeSessionID.uuidString.lowercased() })
+        return ClaudeLook(pinned: tab.claudeSessionID.uuidString.lowercased(), shell: shell,
+                          cwd: runtime[id]?.cwd ?? directory(of: tab), pinnedElsewhere: elsewhere,
+                          project: claudeProjectFolderURL(for: id))
     }
 
     /// A live conversation with a transcript, in the folder that transcript is in; else the
@@ -1511,24 +1529,6 @@ final class Store: ObservableObject {
             if let url = lookup(session) { return (session, url.deletingLastPathComponent()) }
         }
         return (pinned, project)
-    }
-
-    /// The conversations the session's `claude` is on, newest first. Empty when nothing is
-    /// running there: then only the tab's own id is left to go on. Claude Code records each
-    /// conversation in <config>/sessions/<pid>.json, where <config> is the process's
-    /// CLAUDE_CONFIG_DIR when it runs with one, else ~/.claude.
-    func liveClaudeSessions(for id: UUID) -> [String] {
-        guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return [] }
-        let children = Self.descendants(of: view.process.shellPid)
-        let folders = Self.claudeSessionFolders(home: NSHomeDirectory(),
-                                                configDirectories: children.map { claudeConfigDirectory(of: $0) })
-        let records = folders.flatMap { Self.claudeSessionRecords(in: $0) }
-        let elsewhere = Set(allTabs.filter { $0.tab.id != id }
-            .map { $0.tab.claudeSessionID.uuidString.lowercased() })
-        return Self.liveClaudeSessionIDs(records: records,
-                                         descendants: Set(children),
-                                         cwd: runtime[id]?.cwd ?? tab(id).flatMap(directory(of:)),
-                                         pinnedElsewhere: elsewhere)
     }
 
     /// Every folder a session's conversation records could be in: ~/.claude/sessions, plus the
@@ -1548,36 +1548,7 @@ final class Store: ObservableObject {
         guard let view = terminals[id], runtime[id]?.exited == false else { return nil }
         let pid = tcgetpgrp(view.process.childfd)
         guard pid > 0, pid != view.process.shellPid else { return nil }
-        let file = Self.claudePidFile(pid, configDirectory: claudeConfigDirectory(of: pid), home: NSHomeDirectory())
-        return Self.claudeSessionID(pidFile: file) == nil ? nil : pid
-    }
-
-    /// The CLAUDE_CONFIG_DIR each process was started with, "" for none, by pid and start time:
-    /// read once per process, since the sessions are looked up many times a minute.
-    private var claudeConfigDirectories: [String: String] = [:]
-
-    private func claudeConfigDirectory(of pid: pid_t) -> String {
-        guard let started = Self.startTime(of: pid) else { return "" }
-        let key = "\(pid)@\(started)"
-        if let known = claudeConfigDirectories[key] { return known }
-        // A build starts thousands of processes that are gone in a moment, and each read takes
-        // a megabyte of buffer: only a process that has stayed a few seconds is asked. `claude`
-        // has, by the time its conversation matters; until then it is looked for in ~/.claude.
-        guard let since = Double(started), Date().timeIntervalSince1970 - since > 3 else { return "" }
-        if claudeConfigDirectories.count > 512 { claudeConfigDirectories.removeAll() }
-        let directory = Self.environment(of: pid)["CLAUDE_CONFIG_DIR"] ?? ""
-        claudeConfigDirectories[key] = directory
-        return directory
-    }
-
-    /// When the process started, which tells a pid's process from a later one with the same pid.
-    private static func startTime(of pid: pid_t) -> String? {
-        var info = kinfo_proc()
-        var size = MemoryLayout<kinfo_proc>.stride
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
-        let start = info.kp_proc.p_starttime
-        return "\(start.tv_sec).\(start.tv_usec)"
+        return ClaudeProcesses.shared.session(of: pid) == nil ? nil : pid
     }
 
     /// Where Claude Code records the conversation of the process `pid`.
@@ -1594,19 +1565,6 @@ final class Store: ObservableObject {
         // session wrote: only a real session id is taken.
         guard let id = object["sessionId"] as? String, UUID(uuidString: id) != nil else { return nil }
         return id.lowercased()
-    }
-
-    /// The environment one of the user's own processes was started with.
-    private static func environment(of pid: pid_t) -> [String: String] {
-        var argmax: Int32 = 0
-        var length = MemoryLayout<Int32>.size
-        var limit: [Int32] = [CTL_KERN, KERN_ARGMAX]
-        guard sysctl(&limit, 2, &argmax, &length, nil, 0) == 0, argmax > 0 else { return [:] }
-        var bytes = [UInt8](repeating: 0, count: Int(argmax))
-        var size = bytes.count
-        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-        guard sysctl(&mib, 3, &bytes, &size, nil, 0) == 0 else { return [:] }
-        return processArguments(Array(bytes.prefix(size))).environment
     }
 
     /// Reads KERN_PROCARGS2: the argument count, the executable's path and the NULs after it,
@@ -1636,13 +1594,13 @@ final class Store: ObservableObject {
 
     /// The conversation a session is on: the running `claude`'s own once it has a transcript to
     /// show, else the one the tab is pinned to.
-    static func effectiveClaudeSession(pinned: String, live: [String], hasTranscript: (String) -> Bool) -> String {
+    nonisolated static func effectiveClaudeSession(pinned: String, live: [String], hasTranscript: (String) -> Bool) -> String {
         for session in live where hasTranscript(session) { return session }
         return pinned
     }
 
     /// The tab's own conversation, unless the running `claude` is on another one with a transcript.
-    static func claudeTranscriptURL(pinned: String, live: [String], lookup: (String) -> URL?) -> URL? {
+    nonisolated static func claudeTranscriptURL(pinned: String, live: [String], lookup: (String) -> URL?) -> URL? {
         lookup(effectiveClaudeSession(pinned: pinned, live: live, hasTranscript: { lookup($0) != nil }))
     }
 
@@ -1652,22 +1610,21 @@ final class Store: ObservableObject {
     /// tab follows, the sidebar measures the conversation left behind and a restart goes back to
     /// it. The one left behind keeps its transcript and stays in Open Recent Conversation.
     func adoptLiveClaudeSession(_ id: UUID) {
-        guard let tab = tab(id), provider(of: tab) == .claude else { return }
-        let pinned = tab.claudeSessionID.uuidString.lowercased()
-        let live = Self.effectiveClaudeSession(pinned: pinned, live: liveClaudeSessions(for: id),
-                                               hasTranscript: { Self.claudeTranscriptURL($0) != nil })
-        guard live != pinned, let adopted = UUID(uuidString: live) else { return }
-        updateTab(id) { $0.claudeSessionID = adopted }
-        save()
+        guard let tab = tab(id), provider(of: tab) == .claude, let look = claudeLook(for: id) else { return }
+        Task { [weak self] in
+            let live = await ProcessTree.look { look.session() }
+            // Something moved while it was looked at: the next look answers for the present.
+            guard let self, live != look.pinned, let adopted = UUID(uuidString: live),
+                  self.claudeLook(for: id) == look else { return }
+            self.updateTab(id) { $0.claudeSessionID = adopted }
+            self.save()
+        }
     }
 
     /// Whether a session is on this conversation now — not merely pinned to it, which is what a
     /// /clear leaves behind.
     func isOnClaudeConversation(_ session: UUID, in tab: TabItem) -> Bool {
-        Self.effectiveClaudeSession(pinned: tab.claudeSessionID.uuidString.lowercased(),
-                                    live: liveClaudeSessions(for: tab.id),
-                                    hasTranscript: { Self.claudeTranscriptURL($0) != nil })
-            == session.uuidString.lowercased()
+        claudeLook(for: tab.id)?.session() == session.uuidString.lowercased()
     }
 
     /// ▶: brings the session forward, so what it starts is what you're looking at, and starts it.
@@ -1724,7 +1681,7 @@ final class Store: ObservableObject {
                 return
             }
             let remote = groups[loc.group].isRemote
-            guard remote || !Self.hasChildProcess(of: view.process.shellPid), codexStarts[id] == nil else { return }
+            guard remote || !ProcessTree.hasChild(view.process.shellPid), codexStarts[id] == nil else { return }
             if remote, runtime[id]?.statusState != nil { return }
             if runtime[id]?.provider != tab.resolvedProvider(in: groups[loc.group]) { restart(id); return }
         }
@@ -1746,7 +1703,7 @@ final class Store: ObservableObject {
         if let view = terminals[id], !(runtime[id]?.exited ?? true) {
             // Asked now, not remembered: the flag is last set while the login shell was still
             // running its start-up helpers, and nothing refreshes it once the shell is idle.
-            refreshBusy(id)
+            refreshBusyNow(id)
             guard !(runtime[id]?.busy ?? false) else { return }
             view.send(txt: command + "\n")
         } else {
@@ -1846,7 +1803,7 @@ final class Store: ObservableObject {
     }
 
     /// The transcript file of a Claude Code session, once it has written one.
-    static func claudeTranscriptURL(_ session: String) -> URL? {
+    nonisolated static func claudeTranscriptURL(_ session: String) -> URL? {
         let projects = NSHomeDirectory() + "/.claude/projects"
         guard let dirs = try? FileManager.default.contentsOfDirectory(atPath: projects) else { return nil }
         for dir in dirs {

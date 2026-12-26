@@ -1,17 +1,16 @@
 # Where things stand
 
-Fork of `onurozcan/omux` on branch `fix/rail-hover-delay`, merged up to upstream 0.12.7 and
+Fork of `onurozcan/omux` on branch `fix/rail-hover-delay`, merged up to upstream 0.13.3 and
 pushed to `fork`. Our own work on top is the terminal's scrollbar and microphone, the session
 conversation it follows, and this session's performance fixes.
 
 ## Works
 
-- Merged upstream 0.12.7 into the branch. Two conflicts resolved by hand: `CHANGELOG.md`
-  (our entries moved to a new `[Unreleased]` above the released section) and
-  `Sources/omux/Store.swift` (our `~/.claude/sessions` record scan kept, upstream's
-  `CLAUDE_CONFIG_DIR` awareness and `claudeConversation` added on top).
-- `fork/main` fast-forwarded to upstream `main`.
-- Suite green: 602 + 18 + 47 tests, 0 failures, 7 skipped.
+- Merged upstream 0.13.3 (`7a8b777`, 2026-12-24), 3 commits. `CHANGELOG.md`, `Store.swift` and
+  `TermView.swift` conflicted. Our conversation tracking (the `~/.claude/sessions` record scan)
+  now runs through upstream's `ClaudeLook` and `ProcessTree`, off the main thread. Hiding the
+  terminal keeps both hang fixes: upstream waits for the keyboard to leave (`putAway`), ours
+  defers the change out of the SwiftUI update (`TerminalHost.hide`).
 - Merged upstream 0.13.2 (`5bb960d`, 2026-12-22), 37 commits, into the branch. Seven files
   conflicted. Upstream had integrated our PRs #91, #92, #95, #96 and #97 in richer form, so
   `Store.closePane`, the right panel's gutter (`PanelHandle`, `PanelLimit`) and `build.sh`'s
@@ -121,8 +120,6 @@ input was bad. Check the gutter's cursor by hand.
 - Terminal drawing is the main thread's largest cost, about 960 samples of 15000 while output
   flows. It is inside `migueldeicaza/SwiftTerm` 1.2.0, so changing it means forking that
   dependency.
-- `adoptLiveClaudeSession` walks the process table every 2 s per Claude session: 12 samples,
-  0.08%. Worth revisiting at twenty sessions, not at one.
 - `PullRequestMonitor` spawns one `gh` per worktree session every 60 s, including while omux is
   in the background. Skipping it for an unseen window would change when pull request state
   refreshes, so it waits on a decision.
@@ -139,16 +136,11 @@ profile, which this fork has not used.
 
 ## Session log
 
+- 2026-12-26: merged upstream 0.13.3 and moved our conversation tracking onto `ClaudeLook`.
 - 2026-12-01: reproduced the click crash in a test — a `mouseUp` whose `locationInWindow`
   is NaN traps inside SwiftTerm — and guarded the four `open` mouse handlers in `TermView`,
   so no fork of SwiftTerm is needed. Fixed the gutter's drag, which measured itself in a
   coordinate space that moved as the panel resized.
-
 - 2026-11-30: read the four crash reports, found three of them to be one unguarded `Int()`
   conversion in SwiftTerm's mouse handling, and fixed the right panel's gutter: the
   per-frame defaults write, the unbalanced cursor stack, and the pane's unclamped geometry.
-- 2026-11-29: merged upstream 0.12.7, fixed the cache note's per-redraw process walk, then
-  measured and removed the microphone's screen scan after it turned out to search for words
-  Claude Code never writes.
-- 2026-11-28: merged 41 upstream commits (0.12.4 → 0.12.6 and after), resolving the
-  `Store.swift` live-session conflict by combining both sides.

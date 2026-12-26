@@ -33,6 +33,16 @@ final class TerminalHiddenTests: XCTestCase {
         XCTAssertFalse(view.isHidden)
     }
 
+    func testAChangeNoLongerWantedIsDropped() {
+        let view = NSView()
+        var visible = false
+        var pending: (() -> Void)?
+        TerminalHost.hide(true, view, ifStill: { !visible }) { pending = $0 }
+        visible = true
+        pending?()
+        XCTAssertFalse(view.isHidden, "shown again before the hide ran, and hidden anyway")
+    }
+
     func testTheDefaultSchedulerLandsOnTheNextTurnOfTheMainLoop() {
         let view = NSView()
         TerminalHost.hide(true, view)
